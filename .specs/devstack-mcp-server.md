@@ -118,7 +118,7 @@ Validation is strict: unknown keys, a default outside its allow-list, a `key_dir
 
 ## 5. Tools
 
-Names are `snake_case` verbs. Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) and a JSON Schema generated from the Go argument struct, with `additionalProperties: false`. Every mutating tool takes an optional `dry_run: true` that validates against policy and quotas and returns what *would* happen. Results are structured JSON plus a one-line text summary. Errors carry a stable `code` (section 7) and never contain credentials.
+Names are `snake_case` verbs. Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`) and a JSON Schema generated from the Go argument struct, with `additionalProperties: false`. Every mutating tool takes an optional `dry_run: true` that validates against policy and quotas and returns what *would* happen. Results are one JSON document (the text content of the answer). Errors carry a stable `code` (section 7) and never contain credentials.
 
 ### 5.1 Read-only (annotated `readOnlyHint`)
 
@@ -142,7 +142,7 @@ Names are `snake_case` verbs. Every tool carries MCP annotations (`readOnlyHint`
 | :-- | :-- | :-- |
 | `create_keypair` | `name`, `type?` (`ed25519` default, `rsa-4096`) | Generates the key **in the server process**, imports only the public half into Nova, writes the private key to `<key_directory>/<name>` (`0600`, exclusive create, never overwrites) and the `.pub`. Returns `{name, fingerprint, private_key_path, public_key}`; **never** the private key. |
 | `import_keypair` | `name`, `public_key` or `public_key_path` | Parses the key (`ssh-ed25519`, `ssh-rsa` >= 3072 bits, `ecdsa-sha2-*`, `sk-` variants); refuses anything that is not a single-line public key; if the text contains `PRIVATE KEY` it is refused **and not echoed** (T-3). Returns name and fingerprint. |
-| `delete_keypair` | `name`, `confirm_name` | Managed key pairs only (D-6); `confirm_name` must equal `name`. Removes the local files only if the server wrote them. |
+| `delete_keypair` | `name`, `confirm_name` | Managed key pairs only (D-6: the name carries the policy's prefix); `confirm_name` must equal `name` as given or the real name. The name is looked up as given, then with the prefix. Removes the private and public file from the key directory if they are there (that directory is this server's own); a key pair that is already absent is a success (`already_absent`). Registered only if `allow_delete`. |
 
 ### 5.3 Servers
 
@@ -163,7 +163,7 @@ Names are `snake_case` verbs. Every tool carries MCP annotations (`readOnlyHint`
 | `metadata` | no | up to 10 string pairs; the key `managed-by` and keys beginning `mcp-` are reserved |
 | `wait` | no | default true: poll until `ACTIVE` or `ERROR`, up to `max_wait_seconds`, sending MCP progress notifications; false returns at once with `BUILD` |
 
-Behaviour: validate everything against policy and quotas (counting managed usage and the cloud's limits) **before** the first mutating API call; then key pair, security group, server, floating IP, in that order. If any step fails after a resource was created, the ones created by *this call* are rolled back and the error says which (T-9). Name reuse: if a managed server of that name exists with the same image, flavor, network and key, the call returns it with `already_existed: true` (idempotent); with different parameters it fails `conflict`.
+Behaviour: validate everything against policy and quotas (counting managed usage and the cloud's limits) **before** the first mutating API call; then key pair, security group, server, floating IP, in that order. If any step fails after a resource was created, the ones created by *this call* are rolled back and the error says which (T-9). As built: `security_group` names an existing group that is used as it is and never edited (it cannot be combined with `ssh_source_cidr`); without it the configured group is created if missing and gets one TCP/22 ingress rule per allowed source (or the one `ssh_source_cidr`), adding only the rules that are missing, so rollback removes only what this call added. `key.existing` is looked up by the name given, then with the policy's prefix. `floating_ip` needs `wait` (the address goes on the server's port, which exists once the server is built); the floating IP is tagged in its description as this server's, and only tagged addresses are ever released. If the wait reaches `max_wait_seconds` the server is **not** rolled back: the call succeeds with `status: BUILD` and a warning, and the server stays visible to `list_servers`; a cancelled call likewise leaves the server and says so. A server that goes to `ERROR` rolls everything back, and the error carries the cloud's fault text under the label "untrusted". Rollback runs on a context of its own, so a cancelled call still cleans up; anything that could not be undone is named in the error ("remove by hand"). Name reuse: if a managed server of that name exists with the same image, flavor, network and key, the call returns it with `already_existed: true` (idempotent); with different parameters it fails `conflict`.
 
 Returns:
 
@@ -330,7 +330,7 @@ Tests run against `test/fakecloud` unless stated. IDs are referenced from the te
 - **P-1** an MCP client (the mcp-go test client over a pipe) completes `initialize`, `tools/list` and a `tools/call` round trip; every tool has a schema with `additionalProperties: false` and the right annotations.
 - **P-2** nothing but protocol frames is ever written to stdout (a test runs a full session and parses stdout as frames only).
 - **P-3** expired token: the fake cloud returns 401 once, the call re-authenticates and succeeds.
-- **P-4** the audit log gets one line per mutation, none per read, with no secret.
+- **P-4** the audit log gets one line per mutation, none per read, with no secret. A call is a mutation when it created, changed or removed something or rolled something back: refusals, dry runs and no-ops (a repeated `stop_server`, an idempotent `create_server`) leave no line. `user_data` and public keys appear as a length and a SHA-256 prefix. The audit file and its directory are opened at start-up, `0600` and `0700`, and `serve` refuses to start without them.
 - **P-5** `version` prints one line; `version --verbose` prints name, version, license, vendor, maintainer, build date, Go version, commit, platform, packaging.
 
 **Fuzzing** (AGENTS.md rule 9): `FuzzParsePublicKey`, `FuzzResourceRef` (port and volume references: ids, names, injection attempts), `FuzzValidateName`, `FuzzParseCIDRPolicy`, `FuzzConfigYAML`, `FuzzSanitizeUntrusted`; the invariants are no panic, no echo of rejected key material, no accepted path outside the key directory.

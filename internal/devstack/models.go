@@ -57,3 +57,38 @@ type Server struct {
 	// the cloud: untrusted.
 	Fault string
 }
+
+// FloatingIP is a floating IP address.
+type FloatingIP struct {
+	ID, Address, NetworkID string
+	// PortID is the port it is associated with, empty if it is free.
+	PortID string
+	// Managed says that this server allocated it: only those are released.
+	Managed bool
+}
+
+// SSHAccess is what EnsureSSHAccess did, so that a rollback undoes exactly that.
+type SSHAccess struct {
+	// GroupID and GroupName identify the security group.
+	GroupID, GroupName string
+	// GroupCreated is true if this call created the group.
+	GroupCreated bool
+	// RuleIDs are the rules this call added.
+	RuleIDs []string
+}
+
+// CreateServerOptions is what a new server is made of.
+type CreateServerOptions struct {
+	Name             string
+	ImageID          string
+	FlavorID         string
+	NetworkID        string
+	KeyName          string
+	SecurityGroup    string
+	AvailabilityZone string
+	UserData         string
+	Metadata         map[string]string
+	// BootVolumeGB, if positive, boots from a new volume of this size, deleted
+	// with the server.
+	BootVolumeGB int
+}

@@ -7,9 +7,12 @@ package tools
 import (
 	"errors"
 	"regexp"
+	"time"
 
+	"github.com/dihedron/devstack-mcp-server/internal/audit"
 	"github.com/dihedron/devstack-mcp-server/internal/config"
 	"github.com/dihedron/devstack-mcp-server/internal/devstack"
+	"github.com/dihedron/devstack-mcp-server/internal/keys"
 	"github.com/dihedron/devstack-mcp-server/internal/policy"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -33,16 +36,37 @@ type Deps struct {
 	Config *config.Config
 	// Cloud is the name of the cloud, for the logs.
 	Cloud string
+	// Keys is the directory of the private keys this server generates.
+	Keys *keys.Store
+	// Audit records the mutations; nil discards them.
+	Audit *audit.Log
+	// PollInterval is how often a waiting tool looks at the server (default 2 s).
+	PollInterval time.Duration
+
+	limiter *policy.Limiter
+	locks   *keyedMutex
 }
 
 // Register adds the tools to the MCP server. A tool the policy rules out is not
 // registered at all.
 func Register(s *server.MCPServer, d Deps) error {
-	if d.Client == nil || d.Policy == nil || d.Config == nil {
-		return errors.New("the tools need a client, a policy and a configuration")
+	if d.Client == nil || d.Policy == nil || d.Config == nil || d.Keys == nil {
+		return errors.New("the tools need a client, a policy, a configuration and a key store")
 	}
-	for _, t := range d.readTools() {
-		s.AddTool(t.tool, instrument(t.tool.Name, d.Cloud, t.handler))
+	if d.PollInterval <= 0 {
+		d.PollInterval = 2 * time.Second
+	}
+	d.limiter = policy.NewLimiter(d.Policy.RateLimit(), time.Now)
+	d.locks = newKeyedMutex()
+	entries := d.readTools()
+	entries = append(entries, d.keypairTools()...)
+	entries = append(entries, d.serverTools()...)
+	for _, t := range entries {
+		timeout := t.timeout
+		if timeout == 0 {
+			timeout = callTimeout
+		}
+		s.AddTool(t.tool, instrumentFor(t.tool.Name, d.Cloud, timeout, t.handler))
 	}
 	return nil
 }
@@ -50,6 +74,8 @@ func Register(s *server.MCPServer, d Deps) error {
 type entry struct {
 	tool    mcp.Tool
 	handler handler
+	// timeout is the deadline of the call; zero is the default.
+	timeout time.Duration
 }
 
 // readOnly is what every tool of this file is: it reads, repeats to the same

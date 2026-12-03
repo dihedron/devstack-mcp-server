@@ -49,10 +49,16 @@ func newRequestID() string {
 // (the agent gets a generic error, the log the details) and one log line that
 // says what happened without saying what the call carried.
 func instrument(tool, cloud string, next handler) handler {
+	return instrumentFor(tool, cloud, callTimeout, next)
+}
+
+// instrumentFor is instrument with a deadline of its own, for the tools that
+// wait for the cloud.
+func instrumentFor(tool, cloud string, timeout time.Duration, next handler) handler {
 	return func(ctx context.Context, req mcp.CallToolRequest) (result *mcp.CallToolResult, err error) {
 		state := &callState{requestID: newRequestID(), outcome: "ok"}
 		ctx = context.WithValue(ctx, stateKey{}, state)
-		ctx, cancel := context.WithTimeout(ctx, callTimeout)
+		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		start := time.Now()
 		defer func() {
@@ -205,3 +211,36 @@ func (a arguments) integer(key string, def int) (int, error) {
 	}
 	return int(number), nil
 }
+
+// object reads an argument that is a JSON object.
+func (a arguments) object(key string) (map[string]any, error) {
+	value, present := a[key]
+	if !present || value == nil {
+		return nil, nil
+	}
+	object, isObject := value.(map[string]any)
+	if !isObject {
+		return nil, invalidArgf("the argument %q must be an object", key)
+	}
+	return object, nil
+}
+
+// strings reads an argument that is an object whose values are all strings.
+func (a arguments) strings(key string) (map[string]string, error) {
+	object, err := a.object(key)
+	if err != nil || object == nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(object))
+	for k, v := range object {
+		text, isText := v.(string)
+		if !isText {
+			return nil, invalidArgf("the values of %q must be strings", key)
+		}
+		out[k] = text
+	}
+	return out, nil
+}
+
+// sub is a nested object checked like a tool's arguments.
+func sub(object map[string]any) arguments { return arguments(object) }

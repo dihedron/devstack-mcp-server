@@ -30,6 +30,10 @@ const (
 	RSA4096 Type = "rsa-4096"
 )
 
+// ErrExists is what creating a key pair returns when a file of that name is
+// already in the key directory.
+var ErrExists = errors.New("a key file of that name already exists")
+
 // MaxPublicKeySize bounds a public key, as text or as a file.
 const MaxPublicKeySize = 8192
 
@@ -136,7 +140,7 @@ func writeNew(root *os.Root, name string, data []byte) error {
 	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("key file %s already exists: it is never overwritten", name)
+			return fmt.Errorf("key file %s: it is never overwritten: %w", name, ErrExists)
 		}
 		return fmt.Errorf("creating %s: %w", name, err)
 	}

@@ -7,9 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/dihedron/devstack-mcp-server/internal/audit"
 	"github.com/dihedron/devstack-mcp-server/internal/config"
 	"github.com/dihedron/devstack-mcp-server/internal/devstack"
+	"github.com/dihedron/devstack-mcp-server/internal/keys"
 	"github.com/dihedron/devstack-mcp-server/internal/policy"
 	"github.com/dihedron/devstack-mcp-server/test/fakecloud"
 	"github.com/mark3labs/mcp-go/client"
@@ -29,13 +32,17 @@ type env struct {
 	cfg    *config.Config
 	mcp    *client.Client
 	keyDir string
+	// auditPath is the audit file of the session.
+	auditPath string
+	// notifications are the progress messages the client received.
+	notifications chan string
 }
 
 // baseConfig is a policy in the spirit of the specification's example.
 func baseConfig(keyDir string) *config.Config {
 	return &config.Config{
 		Cloud:    "test",
-		Defaults: config.Defaults{KeyDirectory: keyDir, Image: "ubuntu-24.04", Flavor: "m1.small", Network: "private"},
+		Defaults: config.Defaults{KeyDirectory: keyDir, Image: "ubuntu-24.04", Flavor: "m1.small", Network: "private", SecurityGroup: "mcp-ssh", FloatingIPNetwork: "public"},
 		Images:   map[string]config.Image{"ubuntu-24.04": {SSHUser: "ubuntu"}},
 		Policy: config.Policy{
 			MaxServers: 5, MaxVCPUs: 8, MaxRAMMB: 16384, MaxVolumeGB: 200, NamePrefix: "mcp-",
@@ -68,8 +75,18 @@ func newEnv(t *testing.T, mutate func(*config.Config)) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	store, err := keys.NewStore(keyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditPath := filepath.Join(t.TempDir(), "state", "audit.jsonl")
+	log, err := audit.Open(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = log.Close() })
 	srv := server.NewMCPServer("test", "0")
-	if err := Register(srv, Deps{Client: cl, Policy: pol, Config: cfg, Cloud: "test"}); err != nil {
+	if err := Register(srv, Deps{Client: cl, Policy: pol, Config: cfg, Cloud: "test", Keys: store, Audit: log, PollInterval: 5 * time.Millisecond}); err != nil {
 		t.Fatal(err)
 	}
 	session, err := client.NewInProcessClient(srv)
@@ -81,13 +98,19 @@ func newEnv(t *testing.T, mutate func(*config.Config)) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = session.Close() })
+	notifications := make(chan string, 100)
+	session.OnNotification(func(n mcp.JSONRPCNotification) {
+		if n.Method == "notifications/progress" {
+			notifications <- fmt.Sprint(n.Params.AdditionalFields["message"])
+		}
+	})
 	init := mcp.InitializeRequest{}
 	init.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
 	init.Params.ClientInfo = mcp.Implementation{Name: "test", Version: "0"}
 	if _, err := session.Initialize(ctx, init); err != nil {
 		t.Fatal(err)
 	}
-	return &env{t: t, fake: fake, cfg: cfg, mcp: session, keyDir: keyDir}
+	return &env{t: t, fake: fake, cfg: cfg, mcp: session, keyDir: keyDir, auditPath: auditPath, notifications: notifications}
 }
 
 // seed puts something of everything in the fake cloud.
@@ -176,3 +199,20 @@ func (r result) names(key string) []string {
 }
 
 func (r result) String() string { return strings.TrimSpace(r.Text) }
+
+// auditLines reads the audit file as JSON objects.
+func auditLines(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(readFile(t, path)), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("an audit line is not JSON: %q", line)
+		}
+		out = append(out, entry)
+	}
+	return out
+}

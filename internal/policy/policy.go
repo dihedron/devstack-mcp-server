@@ -28,6 +28,8 @@ const (
 	CodeQuota Code = "quota_exceeded"
 	// CodeNotManaged is a refusal to act on a resource this server did not create.
 	CodeNotManaged Code = "not_managed"
+	// CodeConfirmation is a destructive call whose confirmation does not match.
+	CodeConfirmation Code = "confirmation_mismatch"
 	// CodeInvalid is an argument that is not acceptable whatever the policy.
 	CodeInvalid Code = "invalid_argument"
 )
@@ -349,4 +351,16 @@ func truncate(text string) string {
 		return text[:64] + "..."
 	}
 	return text
+}
+
+// SSHSources are the prefixes SSH may be opened to, as configured.
+func (p *Policy) SSHSources() []netip.Prefix { return slices.Clone(p.sshPrefixes) }
+
+// Confirm checks the confirmation of a destructive call: it must repeat the
+// name of what is destroyed, as the agent gave it or as it really is.
+func (p *Policy) Confirm(confirmation string, names ...string) error {
+	if confirmation != "" && slices.Contains(names, confirmation) {
+		return nil
+	}
+	return &Error{Code: CodeConfirmation, Rule: "confirm_name", Message: "confirm_name must repeat the name of the resource to destroy exactly"}
 }

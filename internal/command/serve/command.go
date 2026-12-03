@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/dihedron/devstack-mcp-server/internal/audit"
 	"github.com/dihedron/devstack-mcp-server/internal/config"
 	"github.com/dihedron/devstack-mcp-server/internal/devstack"
+	"github.com/dihedron/devstack-mcp-server/internal/keys"
 	"github.com/dihedron/devstack-mcp-server/internal/policy"
 	"github.com/dihedron/devstack-mcp-server/internal/tools"
 	"github.com/dihedron/devstack-mcp-server/pkg/metadata"
@@ -40,10 +42,24 @@ func (cmd *Serve) Execute(args []string) error {
 		return fmt.Errorf("preparing the policy: %w", err)
 	}
 
+	store, err := keys.NewStore(resolved.Config.Defaults.KeyDirectory)
+	if err != nil {
+		return fmt.Errorf("preparing the key directory: %w", err)
+	}
+	log, err := audit.Open(resolved.Config.Audit.File)
+	if err != nil {
+		return fmt.Errorf("preparing the audit log: %w", err)
+	}
+	defer func() {
+		if err := log.Close(); err != nil {
+			slog.Error("closing the audit log", "error", err)
+		}
+	}()
+
 	mcpServer := server.NewMCPServer("DevStack", metadata.Version,
 		server.WithToolCapabilities(false), server.WithRecovery())
 	if err := tools.Register(mcpServer, tools.Deps{
-		Client: client, Policy: rules, Config: resolved.Config, Cloud: resolved.Cloud.Name,
+		Client: client, Policy: rules, Config: resolved.Config, Cloud: resolved.Cloud.Name, Keys: store, Audit: log,
 	}); err != nil {
 		return fmt.Errorf("registering the tools: %w", err)
 	}

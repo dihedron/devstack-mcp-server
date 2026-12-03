@@ -58,6 +58,12 @@ type Server struct {
 	Fault string
 	// ConsoleLog is what the server printed on its console.
 	ConsoleLog string
+
+	// buildPolls is how many reads of a BUILD server are left before it
+	// becomes ACTIVE (or ERROR); networkID is where it will get its address.
+	buildPolls int
+	networkID  string
+	failBuild  string
 }
 
 type data struct {
@@ -117,6 +123,19 @@ func (c *Cloud) serveData(w http.ResponseWriter, r *http.Request, body []byte) b
 	d := data{
 		images: slices.Clone(c.data.images), flavors: slices.Clone(c.data.flavors), networks: slices.Clone(c.data.networks),
 		keypairs: slices.Clone(c.data.keypairs), servers: slices.Clone(c.data.servers),
+	}
+	// a floating IP shows among the addresses of the server whose port it is on
+	for i := range d.servers {
+		for _, p := range c.state.ports {
+			if p.DeviceID != d.servers[i].ID {
+				continue
+			}
+			for _, f := range c.state.floating {
+				if f.PortID == p.ID {
+					d.servers[i].Addresses = append(slices.Clone(d.servers[i].Addresses), Address{Network: networkName(d.networks, p.NetworkID), Addr: f.Address, Floating: true})
+				}
+			}
+		}
 	}
 	c.mu.Unlock()
 	path := r.URL.Path
@@ -259,4 +278,13 @@ func nonNil(m map[string]string) map[string]string {
 		return map[string]string{}
 	}
 	return m
+}
+
+func networkName(networks []Network, id string) string {
+	for _, n := range networks {
+		if n.ID == id {
+			return n.Name
+		}
+	}
+	return id
 }

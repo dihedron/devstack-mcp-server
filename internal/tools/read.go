@@ -15,24 +15,27 @@ const (
 	maxConsoleLines     = 500
 )
 
+// read is the entry of a read-only tool.
+func read(tool mcp.Tool, h handler) entry { return entry{tool: tool, handler: h} }
+
 func (d Deps) readTools() []entry {
 	return []entry{
-		{readOnly("list_images", "Lists the images the policy lets you boot, with the login name of each when it is known.",
-			mcp.WithString("name", mcp.Description("Only the image with this exact name."))), d.listImages},
-		{readOnly("list_flavors", "Lists the flavors (sizes) the policy lets you use: vCPUs, RAM and disk."), d.listFlavors},
-		{readOnly("list_networks", "Lists the networks the policy lets you attach to, with the CIDRs of their subnets and whether they are external."), d.listNetworks},
-		{readOnly("list_keypairs", "Lists the key pairs of the project: name, type and fingerprint, never the key; 'managed' says whether this server created it."), d.listKeypairs},
-		{readOnly("list_servers", "Lists servers. By default only those this server created; "+untrustedNote,
+		read(readOnly("list_images", "Lists the images the policy lets you boot, with the login name of each when it is known.",
+			mcp.WithString("name", mcp.Description("Only the image with this exact name."))), d.listImages),
+		read(readOnly("list_flavors", "Lists the flavors (sizes) the policy lets you use: vCPUs, RAM and disk."), d.listFlavors),
+		read(readOnly("list_networks", "Lists the networks the policy lets you attach to, with the CIDRs of their subnets and whether they are external."), d.listNetworks),
+		read(readOnly("list_keypairs", "Lists the key pairs of the project: name, type and fingerprint, never the key; 'managed' says whether this server created it."), d.listKeypairs),
+		read(readOnly("list_servers", "Lists servers. By default only those this server created; "+untrustedNote,
 			mcp.WithBoolean("managed_only", mcp.Description("Only the servers this server created (default true).")),
-			mcp.WithString("status", mcp.Description("Only the servers in this status, such as ACTIVE, BUILD, SHUTOFF or ERROR."))), d.listServers},
-		{readOnly("get_server", "Describes one server by name or id: status, addresses, floating IP, flavor, image, key pair, security groups. "+untrustedNote,
-			mcp.WithString("server", mcp.Required(), mcp.Description("The name (with or without the policy's prefix) or the id of the server."))), d.getServer},
-		{readOnly("get_console_log", "Returns the last lines of a server's console, to see why it does not boot or answer. "+untrustedNote,
+			mcp.WithString("status", mcp.Description("Only the servers in this status, such as ACTIVE, BUILD, SHUTOFF or ERROR."))), d.listServers),
+		read(readOnly("get_server", "Describes one server by name or id: status, addresses, floating IP, flavor, image, key pair, security groups. "+untrustedNote,
+			mcp.WithString("server", mcp.Required(), mcp.Description("The name (with or without the policy's prefix) or the id of the server."))), d.getServer),
+		read(readOnly("get_console_log", "Returns the last lines of a server's console, to see why it does not boot or answer. "+untrustedNote,
 			mcp.WithString("server", mcp.Required(), mcp.Description("The name or the id of the server.")),
-			mcp.WithNumber("lines", mcp.Description("How many lines from the end (default 50, at most 500)."))), d.getConsoleLog},
-		{readOnly("get_quota", "Returns the cloud's limits for the project and the limits of the policy, each with what is used."), d.getQuota},
-		{readOnly("get_ansible_inventory", "Returns an Ansible inventory of the servers this server created: address, login name and, for key pairs it generated, the private key file.",
-			mcp.WithString("format", mcp.Enum("yaml", "ini"), mcp.Description("yaml (default) or ini."))), d.getInventory},
+			mcp.WithNumber("lines", mcp.Description("How many lines from the end (default 50, at most 500)."))), d.getConsoleLog),
+		read(readOnly("get_quota", "Returns the cloud's limits for the project and the limits of the policy, each with what is used."), d.getQuota),
+		read(readOnly("get_ansible_inventory", "Returns an Ansible inventory of the servers this server created: address, login name and, for key pairs it generated, the private key file.",
+			mcp.WithString("format", mcp.Enum("yaml", "ini"), mcp.Description("yaml (default) or ini."))), d.getInventory),
 	}
 }
 

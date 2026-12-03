@@ -28,7 +28,6 @@ func TestToolsAreListedWithStrictSchemas(t *testing.T) {
 	want := []string{"list_images", "list_flavors", "list_networks", "list_keypairs", "list_servers", "get_server", "get_console_log", "get_quota", "get_ansible_inventory"}
 	var got []string
 	for _, tool := range listed.Tools {
-		got = append(got, tool.Name)
 		data, err := json.Marshal(tool.InputSchema)
 		if err != nil {
 			t.Fatal(err)
@@ -43,6 +42,10 @@ func TestToolsAreListedWithStrictSchemas(t *testing.T) {
 		if tool.Description == "" {
 			t.Errorf("%s has no description", tool.Name)
 		}
+		if !slices.Contains(want, tool.Name) {
+			continue // the mutating tools are checked in mutate_test.go
+		}
+		got = append(got, tool.Name)
 		a := tool.Annotations
 		if a.ReadOnlyHint == nil || !*a.ReadOnlyHint || a.DestructiveHint == nil || *a.DestructiveHint || a.IdempotentHint == nil || !*a.IdempotentHint {
 			t.Errorf("%s: a read-only tool is annotated read-only, not destructive, idempotent: %+v", tool.Name, a)

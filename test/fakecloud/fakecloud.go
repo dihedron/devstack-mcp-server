@@ -54,6 +54,8 @@ type Cloud struct {
 	delay    time.Duration
 	leak     bool
 	failures map[string]int // path prefix -> status to return
+	rules    []failRule     // method and path prefix -> status to return
+	state    writeState
 
 	data      data
 	authCalls int
@@ -152,6 +154,14 @@ func (c *Cloud) FailPath(prefix string, status int) {
 	c.failures[prefix] = status
 }
 
+// FailRequest makes every request with this method whose path starts with
+// prefix fail with status: a failure at one step of a sequence.
+func (c *Cloud) FailRequest(method, prefix string, status int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.rules = append(c.rules, failRule{method: method, prefix: prefix, status: status})
+}
+
 // AuthCalls is how many times a token was requested.
 func (c *Cloud) AuthCalls() int {
 	c.mu.Lock()
@@ -187,6 +197,11 @@ func (c *Cloud) serve(w http.ResponseWriter, r *http.Request) {
 	for prefix, s := range c.failures {
 		if strings.HasPrefix(r.URL.Path, prefix) {
 			status = s
+		}
+	}
+	for _, rule := range c.rules {
+		if rule.method == r.Method && strings.HasPrefix(r.URL.Path, rule.prefix) {
+			status = rule.status
 		}
 	}
 	c.mu.Unlock()
@@ -226,6 +241,7 @@ func (c *Cloud) serve(w http.ResponseWriter, r *http.Request) {
 		}}})
 	case r.Method == http.MethodGet && r.URL.Path == "/compute/v2.1/limits":
 		c.serveLimits(w)
+	case c.serveWrite(w, r, body):
 	case c.serveData(w, r, body):
 	default:
 		fail(http.StatusNotFound, "not found: "+r.Method+" "+r.URL.Path)

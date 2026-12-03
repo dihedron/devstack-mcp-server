@@ -399,3 +399,27 @@ func BenchmarkCapacityAndNames(b *testing.B) {
 		}
 	}
 }
+
+func TestSSHSourcesAndConfirm(t *testing.T) {
+	p, err := New(base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.SSHSources(); len(got) != 2 || got[0].String() != "10.0.0.0/8" {
+		t.Errorf("sources: %v", got)
+	}
+	// the copy is the caller's
+	p.SSHSources()[0] = p.SSHSources()[1]
+	if p.SSHSources()[0].String() != "10.0.0.0/8" {
+		t.Error("the policy's sources were modified through the copy")
+	}
+	if err := p.Confirm("mcp-web", "web", "mcp-web"); err != nil {
+		t.Errorf("the real name confirms: %v", err)
+	}
+	for _, bad := range []string{"", "other", "MCP-WEB"} {
+		var perr *Error
+		if err := p.Confirm(bad, "web", "mcp-web"); !errors.As(err, &perr) || perr.Code != CodeConfirmation {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+}

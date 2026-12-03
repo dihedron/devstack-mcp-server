@@ -1,0 +1,5 @@
+# Manual: title page and PDF metadata (see docs/build.sh)
+title: "devstack-mcp-server Manual"
+subtitle: "Setup, operation, architecture and design, and tool reference"
+author: "devstack-mcp-server"
+lang: en-GB

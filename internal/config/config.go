@@ -84,6 +84,11 @@ type Policy struct {
 	ManageUnmanaged   bool     `yaml:"manage_unmanaged"`
 	AllowDelete       bool     `yaml:"allow_delete"`
 	MaxWaitSeconds    int      `yaml:"max_wait_seconds"`
+	// MaxMutationsPerMinute limits the calls that change the cloud (0: no limit).
+	MaxMutationsPerMinute int `yaml:"max_mutations_per_minute"`
+	// AllowedPublicKeyDirs are the directories, besides the key directory, a
+	// public key file may be read from.
+	AllowedPublicKeyDirs []string `yaml:"allowed_public_key_dirs"`
 }
 
 // Audit says where mutations are recorded.
@@ -110,6 +115,8 @@ func defaultConfig() *Config {
 			NamePrefix:     "mcp-",
 			AllowDelete:    true,
 			MaxWaitSeconds: 600,
+
+			MaxMutationsPerMinute: 30,
 		},
 		Audit: Audit{File: "~/.local/state/devstack-mcp-server/audit.jsonl"},
 	}
@@ -250,7 +257,8 @@ func (c *Config) validate(lines lineMap) []Issue {
 		"policy.max_ram_mb":    c.Policy.MaxRAMMB,
 		"policy.max_volume_gb": c.Policy.MaxVolumeGB,
 	}
-	for _, path := range []string{"policy.max_servers", "policy.max_vcpus", "policy.max_ram_mb", "policy.max_volume_gb"} {
+	limits["policy.max_mutations_per_minute"] = c.Policy.MaxMutationsPerMinute
+	for _, path := range []string{"policy.max_servers", "policy.max_vcpus", "policy.max_ram_mb", "policy.max_volume_gb", "policy.max_mutations_per_minute"} {
 		if limits[path] < 0 {
 			add(path, "must not be negative (0 means no limit)")
 		}
@@ -260,6 +268,11 @@ func (c *Config) validate(lines lineMap) []Issue {
 	}
 	if !namePrefixPattern.MatchString(c.Policy.NamePrefix) {
 		add("policy.name_prefix", "must be empty or start with a lower case letter and hold only lower case letters, digits and '-' (up to 21 characters), got %q", c.Policy.NamePrefix)
+	}
+	for _, dir := range c.Policy.AllowedPublicKeyDirs {
+		if !filepath.IsAbs(ExpandPath(dir)) {
+			add("policy.allowed_public_key_dirs", "%q must be an absolute path (or start with ~/)", dir)
+		}
 	}
 	for _, cidr := range c.Policy.SSHSourceCIDRs {
 		prefix, err := netip.ParsePrefix(cidr)
@@ -296,6 +309,9 @@ func Load(path string) (*Config, error) {
 	cfg.CloudsFile = ExpandPath(cfg.CloudsFile)
 	cfg.Defaults.KeyDirectory = ExpandPath(cfg.Defaults.KeyDirectory)
 	cfg.Audit.File = ExpandPath(cfg.Audit.File)
+	for i, dir := range cfg.Policy.AllowedPublicKeyDirs {
+		cfg.Policy.AllowedPublicKeyDirs[i] = ExpandPath(dir)
+	}
 
 	if issue := checkPrivateDirectory(cfg.Defaults.KeyDirectory); issue != "" {
 		issues = append(issues, Issue{Path: "defaults.key_directory", Message: issue, Line: lines.of("defaults.key_directory")})

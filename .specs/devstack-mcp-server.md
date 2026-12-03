@@ -97,12 +97,14 @@ policy:
   manage_unmanaged: false      # act on servers this server did not create
   allow_delete: true           # false: the delete tools are not even registered
   max_wait_seconds: 600
+  max_mutations_per_minute: 30 # token bucket on the calls that change the cloud; 0: no limit (T-6)
+  allowed_public_key_dirs: ["~/.ssh"]  # besides key_directory, where a public key file may be read from (T-10)
 
 audit:
   file: ~/.local/state/devstack-mcp-server/audit.jsonl   # mutations only, append-only
 ```
 
-Keys absent from the file take these values: `max_servers` 5, `max_vcpus` 8, `max_ram_mb` 16384, `max_volume_gb` 200 (an explicit `0` means no limit), `name_prefix` `mcp-`, `allow_delete` true, `max_wait_seconds` 600, every other switch false, every allow-list empty (an empty list allows everything). Paths may start with `~/`.
+Keys absent from the file take these values: `max_mutations_per_minute` 30, `allowed_public_key_dirs` empty (only `key_directory`), `max_servers` 5, `max_vcpus` 8, `max_ram_mb` 16384, `max_volume_gb` 200 (an explicit `0` means no limit), `name_prefix` `mcp-`, `allow_delete` true, `max_wait_seconds` 600, every other switch false, every allow-list empty (an empty list allows everything). Paths may start with `~/`.
 
 Validation is strict: unknown keys, a default outside its allow-list, a `key_directory` not `0700`, an `ssh_source_cidrs` entry that is not a valid prefix, are start-up errors reported by `config check` with the line number, **all of them at once**.
 
@@ -138,7 +140,7 @@ Names are `snake_case` verbs. Every tool carries MCP annotations (`readOnlyHint`
 
 | Argument | Required | Notes |
 | :-- | :-- | :-- |
-| `name` | yes | `^[a-z][a-z0-9-]{1,50}$`; `policy.name_prefix` is prepended; must be unique among managed servers |
+| `name` | yes | `^[a-z][a-z0-9-]{1,50}$`; `policy.name_prefix` is prepended unless the name already starts with it (a name that is only the prefix is refused), the result at most 63 characters; must be unique among managed servers. Key pair names get the same prefix: Nova key pairs carry no metadata, so the prefix is how the server recognises its own |
 | `image`, `flavor`, `network` | no | defaults from the config; each checked against its allow-list |
 | `key` | yes | one of `{"existing": "<keypair name>"}`, `{"import": {"name", "public_key"}}`, `{"generate": {"name", "type?"}}`: the three ways of giving the user a way in |
 | `security_group` | no | default from the config; if omitted the server **ensures** the configured group exists with one ingress rule, TCP/22 from `policy.ssh_source_cidrs` |
@@ -226,11 +228,11 @@ The adversary models are: (a) a **prompt-injected or confused agent** (the princ
 | T-3 | Private-key leakage into the model context, transcripts or logs | Generated keys go to a `0600` file, only the path and fingerprint are returned; `import_keypair` refuses and does not echo anything containing `PRIVATE KEY`; no key body in logs |
 | T-4 | **Indirect prompt injection** via names, metadata, console output returned to the model | Output of attacker-controllable fields is wrapped in a delimited `untrusted` field, truncated, control characters stripped; tool descriptions state that these fields are data, never instructions; no tool takes free-form text from another tool's output as a command by design (every mutation goes through schema, policy and, for deletion, `confirm_name`) |
 | T-5 | Agent acts on resources that are not its own (delete or stop someone's VM) | Ownership tag (D-6); mutating tools refuse unmanaged resources; `confirm_name` is compared with the real name read from the cloud, not with the argument alone |
-| T-6 | Cost or capacity exhaustion by a runaway agent | `max_servers`, `max_vcpus`, `max_ram_mb`, `max_volume_gb` counted on managed usage; flavor and image allow-lists; a per-process rate limit on mutating calls (default 30/min); the cloud's own quotas remain the backstop |
+| T-6 | Cost or capacity exhaustion by a runaway agent | `max_servers`, `max_vcpus`, `max_ram_mb`, `max_volume_gb` counted on managed usage; flavor and image allow-lists; a per-process token-bucket rate limit on mutating calls (`max_mutations_per_minute`, default 30); the cloud's own quotas remain the backstop |
 | T-7 | SSH opened to the world | Rule creation limited to `policy.ssh_source_cidrs`; `0.0.0.0/0` and `::/0` refused unless `allow_world_open_ssh`; only TCP/22 is ever created; no other rule type is exposed |
 | T-8 | Code execution on the VM through `user_data` | Disabled by default; size limit; content is never logged or echoed (length and SHA-256 only); audit records the hash |
 | T-9 | Orphaned resources after a partial failure | Ordered creation with rollback of what this call created; the audit log records each step; `list_servers` and `get_quota` show leftovers; the lab's chaos run (section 10) asserts no leaks |
-| T-10 | Path traversal or overwrite through key names and paths | Key names `^[a-z][a-z0-9_-]{1,63}$`; files are created with `O_EXCL` under `key_directory` (`0700`) after `filepath.Clean` and a prefix check; symlinks are not followed; `public_key_path` is read only from inside `key_directory` or an `allowed_public_key_dirs` list |
+| T-10 | Path traversal or overwrite through key names and paths | Key names `^[a-z][a-z0-9_-]{1,63}$` (no `.`, `/` or control character, so no `..` and no `.pub` suffix), with the policy prefix in front (the total at most 64 characters); files are created with `O_EXCL` through an `os.Root` handle on `key_directory` (`0700`, itself not a symlink), so a file or symlink in the way stops the call and nothing is followed; a failed public-half write removes the private half; `public_key_path` is read only from inside `key_directory` or `policy.allowed_public_key_dirs`, through a handle confined to the directory (`os.Root`), so that `..` and a symlink out of it reach nothing |
 | T-11 | Weak keys | `ed25519` default; RSA below 3072 bits and DSA refused on import |
 | T-12 | Another local user reads the keys or the audit log | `0700` directories, `0600` files, checked at start-up |
 | T-13 | Repudiation: nobody can tell what the agent did | Append-only JSONL audit of every mutation (time, request_id, tool, arguments with secrets elided, outcome, resource ids) |

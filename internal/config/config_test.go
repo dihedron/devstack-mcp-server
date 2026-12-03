@@ -18,7 +18,7 @@ func TestLoadValid(t *testing.T) {
 		t.Errorf("unexpected configuration: %+v", cfg)
 	}
 	// defaults the file does not set
-	if !cfg.Policy.AllowDelete || cfg.Policy.MaxWaitSeconds != 600 {
+	if !cfg.Policy.AllowDelete || cfg.Policy.MaxWaitSeconds != 600 || cfg.Policy.MaxMutationsPerMinute != 30 {
 		t.Errorf("defaults not applied: %+v", cfg.Policy)
 	}
 }
@@ -42,6 +42,8 @@ func TestLoadRejects(t *testing.T) {
 		{"world-open IPv6 without the flag", "cloud: mycloud\npolicy:\n  ssh_source_cidrs: [\"::/0\"]\n", "allow_world_open_ssh", 4},
 		{"bad name prefix", "cloud: mycloud\npolicy:\n  name_prefix: \"Bad Prefix\"\n", "policy.name_prefix", 4},
 		{"negative limit", "cloud: mycloud\npolicy:\n  max_servers: -1\n", "policy.max_servers", 4},
+		{"negative rate", "cloud: mycloud\npolicy:\n  max_mutations_per_minute: -1\n", "policy.max_mutations_per_minute", 4},
+		{"relative public key directory", "cloud: mycloud\npolicy:\n  allowed_public_key_dirs: [\"keys/pub\"]\n", "policy.allowed_public_key_dirs", 4},
 		{"zero wait", "cloud: mycloud\npolicy:\n  max_wait_seconds: 0\n", "policy.max_wait_seconds", 4},
 		{"image without ssh user", "cloud: mycloud\nimages:\n  ubuntu-24.04: {}\n", "images.ubuntu-24.04.ssh_user", 4},
 		{"image with a bad ssh user", "cloud: mycloud\nimages:\n  ubuntu-24.04: { ssh_user: \"a b;c\" }\n", "images.ubuntu-24.04.ssh_user", 4},

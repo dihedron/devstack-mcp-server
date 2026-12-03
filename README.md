@@ -15,8 +15,11 @@ make help       # all targets
 ## Run
 
 ```bash
-devstack-mcp-server serve      # MCP over stdio
-devstack-mcp-server version -v # build information
+devstack-mcp-server config check   # validate the policy file and clouds.yaml (no network)
+devstack-mcp-server config show    # the effective configuration, secrets masked
+devstack-mcp-server cloud check    # authenticate and probe the cloud, print the quota
+devstack-mcp-server serve          # MCP over stdio
+devstack-mcp-server version -v     # build information
 ```
 
 ## Known Vulnerabilities

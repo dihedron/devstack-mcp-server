@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/dihedron/devstack-mcp-server/internal/config"
+	"github.com/dihedron/devstack-mcp-server/internal/devstack"
 	"github.com/dihedron/devstack-mcp-server/pkg/metadata"
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -26,6 +27,12 @@ func (cmd *Serve) Execute(args []string) error {
 	if err != nil {
 		return fmt.Errorf("invalid configuration: %w", err)
 	}
+	// the client authenticates at its first call; building it checks the way
+	// to authenticate and the CA bundle now
+	if _, err := devstack.New(resolved.Cloud); err != nil {
+		return fmt.Errorf("preparing the cloud client: %w", err)
+	}
+
 	mcpServer := server.NewMCPServer("DevStack", metadata.Version, server.WithToolCapabilities(false))
 
 	slog.Info("serving MCP over stdio", "cloud", resolved.Cloud.Name, "config", resolved.ConfigPath)

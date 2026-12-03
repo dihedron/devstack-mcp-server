@@ -34,7 +34,7 @@ func TestServeOverStdio(t *testing.T) {
 	dir := t.TempDir()
 	cloudsPath := filepath.Join(dir, "clouds.yaml")
 	configPath := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(cloudsPath, []byte("clouds:\n  test:\n    auth:\n      auth_url: https://keystone.example.com/v3\n      username: u\n      password: p\n"), 0o600); err != nil {
+	if err := os.WriteFile(cloudsPath, []byte("clouds:\n  test:\n    auth:\n      auth_url: https://keystone.example.com/v3\n      username: u\n      password: p\n      user_domain_name: Default\n      project_name: demo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(configPath, []byte("cloud: test\nclouds_file: "+cloudsPath+"\n"), 0o600); err != nil {

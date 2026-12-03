@@ -3,6 +3,7 @@ module github.com/dihedron/devstack-mcp-server
 go 1.27
 
 require (
+	github.com/gophercloud/gophercloud/v2 v2.16.0
 	github.com/jessevdk/go-flags v1.6.1
 	github.com/joho/godotenv v1.5.1
 	github.com/mark3labs/mcp-go v1.5.0

@@ -1,6 +1,7 @@
 package command
 
 import (
+	"github.com/dihedron/devstack-mcp-server/internal/command/cloud"
 	"github.com/dihedron/devstack-mcp-server/internal/command/config"
 	"github.com/dihedron/devstack-mcp-server/internal/command/serve"
 	"github.com/dihedron/devstack-mcp-server/internal/command/version"
@@ -14,4 +15,6 @@ type Commands struct {
 	Serve serve.Serve `command:"serve" description:"Run the MCP server over stdio."`
 	// Config groups the commands on the configuration files.
 	Config config.Config `command:"config" description:"Check and show the configuration."`
+	// Cloud groups the commands on the cloud itself.
+	Cloud cloud.Cloud `command:"cloud" description:"Check the cloud."`
 }

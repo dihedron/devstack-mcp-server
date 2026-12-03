@@ -182,7 +182,7 @@ Returns:
 devstack-mcp-server serve                      # run the MCP server on stdio
 devstack-mcp-server config check               # validate both files, perms, policy; no network
 devstack-mcp-server config show                # effective config, secrets masked
-devstack-mcp-server cloud check                # authenticate and probe the services (compute, network, image), print quota
+devstack-mcp-server cloud check                # authenticate, probe compute, network and image with one read each, print the quota; changes nothing
 devstack-mcp-server version                    # one line: name, version, platform, copyright, description
 devstack-mcp-server version --verbose          # name, version, license, vendor, maintainer, build date, Go version, commit, platform, packaging
 ```
@@ -204,7 +204,7 @@ pkg/metadata/               version metadata, injected at link time
 test/fakecloud/             in-process Keystone+Nova+Neutron+Glance subset (httptest) for tests
 ```
 
-- `internal/devstack.Cloud` is an interface (`Images`, `Flavors`, `Networks`, `Keypairs`, `Servers`, `FloatingIPs`, `SecurityGroups`, `Limits`). Tools depend on it, never on gophercloud, so tests use a fake and the SDK can be swapped.
+- `internal/devstack.Client` wraps gophercloud: tools depend on it, never on gophercloud, and every error it returns is an `*devstack.Error` with a stable code and a message scrubbed of credentials and truncated. There is no Go-level mock: the tests run the real client against `test/fakecloud`, an in-process Keystone, Nova, Neutron and Glance subset over HTTP (with the version discovery documents gophercloud requires) that counts calls and injects faults (expired tokens, revoked credentials, delays, failing paths, services that echo the request). The client authenticates at its first call; concurrent first calls share one authentication, and an expired token is replaced once, transparently.
 - Policy is evaluated in `internal/policy` **before** any tool calls the cloud, and the tool list is built from the policy (a disabled capability is not advertised, not merely refused).
 - Every function that touches the network or the disk takes a `context.Context`; each tool call has a deadline (`max_wait_seconds` for waiting tools, 30 s otherwise) and honours MCP cancellation.
 - Gophercloud re-authenticates on token expiry (`AllowReauth`); concurrent calls share one provider client. Mutating tools for the same resource name are serialised by a keyed mutex so two concurrent `create_server mcp-x` cannot both pass the uniqueness check.

@@ -1,0 +1,22 @@
+_APPLICATION_NAME := devstack-mcp-server
+_APPLICATION_VERSION_MAJOR := 0
+_APPLICATION_VERSION_MINOR := 0
+_APPLICATION_VERSION_PATCH := 1
+_APPLICATION_VERSION=$(_APPLICATION_VERSION_MAJOR).$(_APPLICATION_VERSION_MINOR).$(_APPLICATION_VERSION_PATCH)
+_APPLICATION_DESCRIPTION := An MCP server to create and manage virtual machines on a DevStack cloud.
+_APPLICATION_COPYRIGHT := 2026 © Andrea Funtò
+_APPLICATION_LICENSE := AGPLv3
+_APPLICATION_LICENSE_URL := https://opensource.org/license/agpl-v3
+_APPLICATION_MAINTAINER=dihedron.dev@gmail.com
+_APPLICATION_VENDOR=dihedron.dev@gmail.com
+_APPLICATION_PRODUCER_URL=https://github.com/dihedron/
+_APPLICATION_DOWNLOAD_URL=$(_APPLICATION_PRODUCER_URL)$(_APPLICATION_NAME)
+_APPLICATION_METADATA_PACKAGE=$$(grep "module .*" go.mod | sed 's/module //gi')/pkg/metadata
+_APPLICATION_DOTENV_VAR_NAME=DEVSTACK_MCP_SERVER_DOTENV
+
+
+include help.mk
+include go.mk
+include release.mk
+-include custom.mk
+# Add custom targets below...

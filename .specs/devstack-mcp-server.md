@@ -34,7 +34,7 @@ These are my proposals; the first column is what blocks the design if the answer
 | # | Question | Proposal | Why |
 | :-- | :-- | :-- | :-- |
 | D-1 | Language and MCP library | Go; `github.com/mark3labs/mcp-go` (as `nexus-iq-mcp` already does) | One MCP stack across the projects; stdlib otherwise |
-| D-2 | OpenStack client | `github.com/gophercloud/gophercloud/v2` plus its `clientconfig` reader for `clouds.yaml` | Reference Go SDK; do not re-implement Keystone auth. To verify at implementation time that the `clouds.yaml` reader is still maintained; otherwise parse with a small in-tree reader on `gopkg.in/yaml.v3` |
+| D-2 | OpenStack client | `github.com/gophercloud/gophercloud/v2` for the API calls; `clouds.yaml` and `secure.yaml` are read **in-tree** (`internal/config`) on `go.yaml.in/yaml/v3` | **Decided in chunk 2.** Reference Go SDK for Keystone and the services; the in-tree reader is small, applies the permission and TLS rules of 4.1 before any value is used, and never quotes a credential in an error. `gopkg.in/yaml.v3` is archived: `go.yaml.in/yaml/v3` is its maintained fork |
 | D-3 | Transport | stdio only | The agent host starts the process, so the process trust boundary is the user's; no network listener to defend (T-14) |
 | D-4 | Generated private keys | Written to a `0600` file in a configured key directory; the tool returns the **path and fingerprint only** | A private key in a tool result lands in the model's context, in transcripts and in logs (T-3) |
 | D-5 | `user_data` (cloud-init) | Refused by default; the operator enables it with `policy.allow_user_data` | It is arbitrary code as root on the VM, injected by a model (T-8) |
@@ -56,7 +56,8 @@ Rules enforced at start-up (T-1, T-2):
 - A `clouds.yaml` or `secure.yaml` readable by group or others is refused (as `ssh` does with private keys): `config check` explains and gives the `chmod`.
 - `verify: false` or `insecure: true` is refused unless the server config says `allow_insecure_tls: true`; a `cacert` is honoured.
 - **Application credentials are recommended** (`auth_type: v3applicationcredential`, with access rules where the cloud supports them); the manual says so. Password authentication works.
-- No credential value is ever printed, logged, put in an error, or returned by a tool; `config show` prints `***` for each.
+- No credential value is ever printed, logged, put in an error, or returned by a tool; `config show` prints `********` for each (the `Secret` type masks itself through every format verb and through YAML). A syntax error in `clouds.yaml` or `secure.yaml` is reported with its line only.
+- `secure.yaml` beside `clouds.yaml` is merged over it, key by key. Only the selected cloud is parsed; inside its `auth` section an unknown key is an error (a mistyped `usrname` must not fall back to another way of logging in), elsewhere unknown keys are ignored as OpenStack tools do. Supported `auth_type`: `password` (default, also `v3password`) and `v3applicationcredential`. A plain `http://` `auth_url` is refused unless `allow_insecure_tls` is set.
 
 ### 4.2 `devstack-mcp-server.yaml` (behaviour and policy)
 
@@ -101,7 +102,9 @@ audit:
   file: ~/.local/state/devstack-mcp-server/audit.jsonl   # mutations only, append-only
 ```
 
-Validation is strict: unknown keys, a default outside its allow-list, a `key_directory` not `0700`, an `ssh_source_cidrs` entry that is not a valid prefix, are start-up errors reported by `config check` with the line number.
+Keys absent from the file take these values: `max_servers` 5, `max_vcpus` 8, `max_ram_mb` 16384, `max_volume_gb` 200 (an explicit `0` means no limit), `name_prefix` `mcp-`, `allow_delete` true, `max_wait_seconds` 600, every other switch false, every allow-list empty (an empty list allows everything). Paths may start with `~/`.
+
+Validation is strict: unknown keys, a default outside its allow-list, a `key_directory` not `0700`, an `ssh_source_cidrs` entry that is not a valid prefix, are start-up errors reported by `config check` with the line number, **all of them at once**.
 
 ## 5. Tools
 

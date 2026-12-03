@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -30,9 +31,20 @@ func TestServeOverStdio(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	dir := t.TempDir()
+	cloudsPath := filepath.Join(dir, "clouds.yaml")
+	configPath := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cloudsPath, []byte("clouds:\n  test:\n    auth:\n      auth_url: https://keystone.example.com/v3\n      username: u\n      password: p\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte("cloud: test\nclouds_file: "+cloudsPath+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	cmd := exec.CommandContext(ctx, os.Args[0])
 	cmd.Env = append(os.Environ(),
 		"DEVSTACK_MCP_SERVER_TEST_RUN_MAIN=1",
+		"DEVSTACK_MCP_CONFIG="+configPath,
 	)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

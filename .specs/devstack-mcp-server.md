@@ -3,6 +3,7 @@
 - **Version:** 0.1 DRAFT (2026-12-03), not yet approved
 - **Release target:** v0.1.0 (pre-1.0: no backward compatibility is kept between 0.x releases, AGENTS.md rule 8)
 - **Branch:** `feature/initial-server`, from `main`
+- **Layout:** mirrors `nexus-iq-mcp` (cmd/, internal/command/<verb>, internal/<service>, internal/tools, pkg/metadata, go.mk build system, goreleaser, CI, docs)
 - **Status of the repository:** empty; this spec precedes all code (AGENTS.md rule 1)
 
 ## 1. Why
@@ -22,7 +23,7 @@ The result of `create_server` is enough for the user to take over with any tool:
 - Key pair handling in three modes: use an existing key pair, import a public key, or generate a key pair locally (the private key is written to disk, never returned).
 - An operator policy file: allow-lists, limits, tagging, destructive-operation switches.
 - Transport: MCP over **stdio**.
-- A `go-flags` command line (`<object> <verb>`) with `--version` in compact and verbose forms.
+- A `go-flags` command line (`<object> <verb>`) with a `version` command in compact and verbose forms.
 
 **Out of scope (v0.1.0)**, listed in section 12.
 
@@ -98,9 +99,6 @@ policy:
 
 audit:
   file: ~/.local/state/devstack-mcp-server/audit.jsonl   # mutations only, append-only
-log:
-  level: info
-  file: ""                     # empty: stderr; stdout is the protocol and is never logged to
 ```
 
 Validation is strict: unknown keys, a default outside its allow-list, a `key_directory` not `0700`, an `ssh_source_cidrs` entry that is not a valid prefix, are start-up errors reported by `config check` with the line number.
@@ -178,31 +176,32 @@ Returns:
 ### 5.4 Command line (`AGENTS.md`: `<object> <verb>`, go-flags)
 
 ```
-devstack-mcp-server mcp serve                 # run the MCP server on stdio
-devstack-mcp-server config check              # validate both files, perms, policy; no network
-devstack-mcp-server config show               # effective config, secrets masked
-devstack-mcp-server cloud check               # authenticate and probe the services (compute, network, image), print quota
-devstack-mcp-server --version | -V            # one line: name version commit
-devstack-mcp-server --version --verbose       # name, version, license, author, build date, Go version, commit, platform, packaging
+devstack-mcp-server serve                      # run the MCP server on stdio
+devstack-mcp-server config check               # validate both files, perms, policy; no network
+devstack-mcp-server config show                # effective config, secrets masked
+devstack-mcp-server cloud check                # authenticate and probe the services (compute, network, image), print quota
+devstack-mcp-server version                    # one line: name, version, platform, copyright, description
+devstack-mcp-server version --verbose          # name, version, license, vendor, maintainer, build date, Go version, commit, platform, packaging
 ```
 
-Common switches: `--config`, `--cloud` (overrides the file), `--log-level`. Build metadata lives in `pkg/buildinfo` (injected at link time).
+Common switches of `serve`, `config` and `cloud`: `--config` (also `$DEVSTACK_MCP_CONFIG`), `--cloud` (overrides the file). Logging is set by the environment as in `nexus-iq-mcp`: `DEVSTACK_MCP_SERVER_LOG_LEVEL` and `DEVSTACK_MCP_SERVER_LOG_STREAM`. Build metadata lives in `pkg/metadata` (injected at link time).
 
 ## 6. Architecture
 
 ```
-cmd/devstack-mcp-server/   main + go-flags commands (mcp serve, config check|show, cloud check)
+cmd/devstack-mcp-server/   main, logging init, go-flags root command
+internal/command/           one package per command: serve, version, config (check, show), cloud (check)
 internal/config/            both files, strict parsing, permission checks, redaction
 internal/policy/            allow-lists, limits, ownership rules: pure functions, no I/O
-internal/cloud/             the narrow interface the tools use + the gophercloud implementation
+internal/devstack/           the client over gophercloud and the narrow interface the tools use
 internal/keys/              generation, public-key parsing and validation, key-file writing
 internal/tools/             one file per tool group; schema, validation, orchestration, rollback
 internal/audit/             append-only JSONL of mutations
-pkg/buildinfo/              version metadata
+pkg/metadata/               version metadata, injected at link time
 test/fakecloud/             in-process Keystone+Nova+Neutron+Glance subset (httptest) for tests
 ```
 
-- `internal/cloud.Cloud` is an interface (`Images`, `Flavors`, `Networks`, `Keypairs`, `Servers`, `FloatingIPs`, `SecurityGroups`, `Limits`). Tools depend on it, never on gophercloud, so tests use a fake and the SDK can be swapped.
+- `internal/devstack.Cloud` is an interface (`Images`, `Flavors`, `Networks`, `Keypairs`, `Servers`, `FloatingIPs`, `SecurityGroups`, `Limits`). Tools depend on it, never on gophercloud, so tests use a fake and the SDK can be swapped.
 - Policy is evaluated in `internal/policy` **before** any tool calls the cloud, and the tool list is built from the policy (a disabled capability is not advertised, not merely refused).
 - Every function that touches the network or the disk takes a `context.Context`; each tool call has a deadline (`max_wait_seconds` for waiting tools, 30 s otherwise) and honours MCP cancellation.
 - Gophercloud re-authenticates on token expiry (`AllowReauth`); concurrent calls share one provider client. Mutating tools for the same resource name are serialised by a keyed mutex so two concurrent `create_server mcp-x` cannot both pass the uniqueness check.
@@ -280,7 +279,7 @@ Tests run against `test/fakecloud` unless stated. IDs are referenced from the te
 - **P-2** nothing but protocol frames is ever written to stdout (a test runs a full session and parses stdout as frames only).
 - **P-3** expired token: the fake cloud returns 401 once, the call re-authenticates and succeeds.
 - **P-4** the audit log gets one line per mutation, none per read, with no secret.
-- **P-5** `--version` prints one line; `--version --verbose` prints name, version, license, author, build date, Go version, commit, platform, packaging.
+- **P-5** `version` prints one line; `version --verbose` prints name, version, license, vendor, maintainer, build date, Go version, commit, platform, packaging.
 
 **Fuzzing** (AGENTS.md rule 9): `FuzzParsePublicKey`, `FuzzValidateName`, `FuzzParseCIDRPolicy`, `FuzzConfigYAML`, `FuzzSanitizeUntrusted`; the invariants are no panic, no echo of rejected key material, no accepted path outside the key directory.
 
@@ -306,9 +305,9 @@ Streamable HTTP transport with authentication; several clouds per process; volum
 
 Chunks, each ending with `go test -race ./...`, `govulncheck`, a secret scan, and a compliance check of the chunk against this spec:
 
-1. Skeleton: module, `Makefile` family (as `nexus-iq-mcp`), `pkg/buildinfo`, go-flags commands, `--version`. Tests P-5.
+1. Skeleton: module, `Makefile` family (as `nexus-iq-mcp`), `pkg/metadata`, go-flags commands, `version`. Tests P-5.
 2. `internal/config` and `config check|show`. Tests C-1 to C-4, fuzz `FuzzConfigYAML`.
-3. `test/fakecloud` and `internal/cloud` (interface, gophercloud implementation, `cloud check`). Test P-3.
+3. `test/fakecloud` and `internal/devstack` (interface, gophercloud implementation, `cloud check`). Test P-3.
 4. `internal/policy`, `internal/keys`. Tests K-1 to K-4 and the fuzz targets.
 5. Read-only tools and the MCP server on stdio. Tests R-1 to R-3, P-1, P-2.
 6. Key pair tools, `create_server` and the other server tools with rollback and audit. Tests S-1 to S-8, P-4.

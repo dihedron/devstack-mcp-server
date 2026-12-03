@@ -2,13 +2,41 @@
 
 An [MCP](https://modelcontextprotocol.io) server that lets an AI agent create and manage virtual machines on one project of a DevStack (OpenStack) cloud, within limits set by the operator: it creates VMs and either generates a key pair or injects an existing public key, so that you can connect to them with SSH, Ansible or any other tool.
 
-**Status:** under development; see the specification in [.specs/devstack-mcp-server.md](.specs/devstack-mcp-server.md).
+**Status:** version 0.1.0 (pre-1.0: no backward compatibility is kept between releases). The full documentation is the Manual (PDF, attached to each release; sources in [docs/manual](docs/manual)); the design is in [.specs/devstack-mcp-server.md](.specs/devstack-mcp-server.md).
+
+## What it does
+
+- lists images, flavours, networks, key pairs, servers, quotas, and, when allowed, existing free ports and volumes;
+- creates a VM with a way in (an existing key pair, an imported public key, or a key pair generated locally: the private key goes to a `0600` file and is never returned), optionally on pre-existing ports and with pre-existing volumes attached;
+- starts, stops, reboots and deletes the VMs it created, manages floating IPs, and renders an Ansible inventory;
+- obeys an operator policy (allow-lists, limits, SSH sources, rate limit), rolls back what a failed call created, and audits every change.
+
+## Quick start
+
+1. Put an application credential in `~/.config/openstack/clouds.yaml` (mode `0600`).
+2. Write the policy file `~/.config/devstack-mcp-server/config.yaml` (see the Manual, chapter Setup) and create the key directory with mode `0700`.
+3. `devstack-mcp-server config check && devstack-mcp-server cloud check`.
+4. Register the server with your client.
+
+Claude Code (`.mcp.json`) and Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "devstack": {
+      "command": "devstack-mcp-server",
+      "args": ["serve"]
+    }
+  }
+}
+```
 
 ## Build and test
 
 ```bash
 make            # lint and build
 go test ./...   # tests
+make docs       # the Manual, in build/docs (needs docker or podman)
 make help       # all targets
 ```
 

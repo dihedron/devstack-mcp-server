@@ -1,0 +1,53 @@
+# Errors and threat model
+
+## Error codes
+
+| Code | Meaning |
+| :---------------------- | :--------------------------------------------- |
+| `invalid_argument` | an argument is malformed or out of range |
+| `policy_denied` | the policy forbids it; the message names the rule and what is allowed |
+| `quota_exceeded` | a policy limit or the cloud's quota would be exceeded |
+| `not_found` | the resource does not exist |
+| `not_managed` | the resource is not the server's own and `manage_unmanaged` is off |
+| `conflict` | the name or resource is taken, or was taken meanwhile |
+| `confirmation_mismatch` | `confirm_name` is not the real name |
+| `timeout` | a wait ran out |
+| `cloud_unavailable` | the cloud did not answer |
+| `cloud_auth_failed` | the cloud refused the credentials |
+| `cloud_error` | the cloud failed; carries its fault text, truncated and scrubbed |
+| `internal` | a bug; recovered and logged with the request identifier |
+
+A `policy_denied` message says which rule applied, so the agent can correct itself without being able to widen the policy.
+
+## Threat model
+
+The adversaries are a prompt-injected or confused agent, which is the principal threat; content in the tenancy (names, metadata, console logs) that flows into the model's context; another user of the same machine; and a network attacker between the server and the cloud. The operator and the cloud are trusted.
+
+::: landscape
+
+| ID | Threat | Mitigation |
+| :---- | :----------------------------- | :------------------------------------------------ |
+| T-1 | theft of the credentials in `clouds.yaml` | never read by the agent, returned or logged; mode `0600` enforced; application credentials recommended; `config show` masks |
+| T-2 | TLS downgrade or interception | verification on; `verify: false` refused without the operator flag; endpoints only from the authenticated catalog |
+| T-3 | private key reaching the model, transcripts or logs | keys go to a `0600` file and only path and fingerprint are returned; text containing `PRIVATE KEY` is refused and not echoed |
+| T-4 | prompt injection through names, metadata and console output | untrusted fields are delimited, truncated and stripped of control characters; no tool takes another tool's output as a command |
+| T-5 | acting on resources that are not the agent's | the ownership mark; mutations refuse unmanaged resources; `confirm_name` is compared with the real name |
+| T-6 | cost or capacity exhaustion | counted limits, allow-lists, a rate limit and the cloud's quotas |
+| T-7 | SSH opened to the world | only TCP/22 from `ssh_source_cidrs`; world-open refused unless allowed |
+| T-8 | code execution through cloud-init data | disabled by default; size limit; never logged, only length and digest |
+| T-9 | orphaned resources after a partial failure | ordered creation with rollback; the audit records each step |
+| T-10 | path traversal or overwrite through key names and paths | strict names, exclusive create through a confined directory handle, no symlink followed |
+| T-11 | weak keys | ed25519 by default; RSA below 3072 bits and DSA refused |
+| T-12 | another local user reading keys or the audit log | `0700` directories and `0600` files, checked at start |
+| T-13 | repudiation | append-only audit of every change |
+| T-14 | network exposure of the server | stdio only, no listener |
+| T-15 | races between check and action | a keyed mutex and a re-read before every destructive call |
+| T-16 | malicious or vulnerable dependency | few direct dependencies; `govulncheck` and a secret scan before every commit |
+| T-17 | a panic ending the session | recovery per call, `internal` and the request identifier |
+| T-18 | attaching someone else's volume or a system disk | existing volumes off by default; allow-list; only available, non-bootable, non-multiattach volumes |
+| T-19 | hijacking a network identity through an existing port | existing ports off by default; allow-lists; only free ports; never edited; races end in `conflict` |
+| T-20 | destroying a pre-existing resource through rollback or deletion | existing ports and volumes are released, never deleted; only resources created by the call are removed |
+
+:::
+
+Accepted residual risks: the SSH host key is not pinned, so the first connection is trust on first use; the agent can still spend the quota the operator granted; an operator who sets `manage_unmanaged: true` has given the agent the whole project.

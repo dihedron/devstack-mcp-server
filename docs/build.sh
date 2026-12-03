@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Builds the release documents into
-# build/docs/ (not dist/, which goreleaser cleans), with pinned container images: Mermaid diagrams to PDF with
-# mermaid-cli, then each document to PDF with pandoc, LaTeX and Eisvogel.
+# Builds the Manual (see .specs/devstack-mcp-server.md, section 11) into
+# build/docs/ (not dist/, which goreleaser cleans), with pinned container
+# images: Mermaid diagrams to PDF with mermaid-cli, then the Manual to PDF with
+# pandoc, LaTeX and Eisvogel.
 #
-#   docs/build.sh                  # every document
-#   docs/build.sh setup-guide      # one document
+#   docs/build.sh
 #
 # DOCS_VERSION sets the version printed in the documents (default: git
 # describe); DOCS_ENGINE the container engine (default: docker, else podman).
@@ -43,6 +43,15 @@ done
 out=build/docs work=build/docs/work
 rm -rf "$out"
 mkdir -p "$work/diagrams"
+cat >"$work/fonts.conf" <<'FONTS'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>
+  <dir>/data/docs/common/fonts</dir>
+  <cachedir>/tmp/fontconfig</cachedir>
+</fontconfig>
+FONTS
 
 # run IMAGE ARGS...: runs a container as the current user, with the
 # repository mounted as its working directory
@@ -50,10 +59,14 @@ run() {
 	local image="$1"
 	shift
 	# HOME: fontconfig and LaTeX need a writable cache for this user
-	"$engine" run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp --env LANG=C.UTF-8 --volume "$repo:/data" --workdir /data "$image" "$@"
+	# FONTCONFIG_FILE: the documents' own faces (docs/common/fonts), for the
+	# diagrams, the charts and the PDFs alike
+	"$engine" run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp --env LANG=C.UTF-8 --env FONTCONFIG_FILE=/data/$work/fonts.conf \
+		--volume "$repo:/data" --workdir /data "$image" "$@"
 }
 
 # diagrams: each docs/common/diagrams/NAME.md holds one mermaid block
+shopt -s nullglob
 for source in docs/common/diagrams/*.md; do
 	name="$(basename "$source" .md)"
 	awk '/^```mermaid$/ { inside = 1; next } /^```$/ && inside { exit } inside' "$source" >"$work/diagrams/$name.mmd"
@@ -69,9 +82,12 @@ sed -e "s/\\\$version\\\$/$version/g" -e "s/\\\$date\\\$/$date/g" docs/common/fr
 for d in "${documents[@]}"; do
 	pdf="$out/devstack-mcp-server-${FILE_NAMES[$d]}-$version.pdf"
 	echo "docs: $pdf"
+	# a document's own defaults, if any, override the shared ones
+	own=()
+	if [[ -f "docs/$d/defaults.yaml" ]]; then own=(--defaults "docs/$d/defaults.yaml"); fi
 	# shellcheck disable=SC2046 # the chapters, in file order
 	run "$PANDOC_IMAGE" \
-		--defaults docs/common/defaults.yaml \
+		--defaults docs/common/defaults.yaml "${own[@]}" \
 		--metadata-file "docs/$d/metadata.yaml" \
 		--metadata date="Version $version · $date" \
 		--variable header-right="Version $version" \

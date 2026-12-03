@@ -323,6 +323,7 @@ func (c *Cloud) issueToken(w http.ResponseWriter, body []byte, fail func(int, st
 			map[string]any{"id": "s2", "type": "compute", "name": "nova", "endpoints": endpoint("/compute/v2.1")},
 			map[string]any{"id": "s3", "type": "network", "name": "neutron", "endpoints": endpoint("/network/")},
 			map[string]any{"id": "s4", "type": "image", "name": "glance", "endpoints": endpoint("/image/")},
+			map[string]any{"id": "s5", "type": "volumev3", "name": "cinder", "endpoints": endpoint("/volume/v3/p-1/")},
 		},
 	}})
 }

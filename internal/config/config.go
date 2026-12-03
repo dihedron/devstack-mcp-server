@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -86,6 +87,18 @@ type Policy struct {
 	MaxWaitSeconds    int      `yaml:"max_wait_seconds"`
 	// MaxMutationsPerMinute limits the calls that change the cloud (0: no limit).
 	MaxMutationsPerMinute int `yaml:"max_mutations_per_minute"`
+	// AllowExistingPorts and AllowExistingVolumes let the agent attach ports and
+	// volumes that already exist; AllowedPorts and AllowedVolumes (names or ids)
+	// narrow which; empty means any free one of the project.
+	AllowExistingPorts   bool     `yaml:"allow_existing_ports"`
+	AllowExistingVolumes bool     `yaml:"allow_existing_volumes"`
+	AllowedPorts         []string `yaml:"allowed_ports"`
+	AllowedVolumes       []string `yaml:"allowed_volumes"`
+	// MaxNICsPerServer and MaxVolumesPerServer bound the ports (new and
+	// existing) and the existing volumes of one server (0: no limit, though never
+	// more than 6, which is what the server's metadata can record).
+	MaxNICsPerServer    int `yaml:"max_nics_per_server"`
+	MaxVolumesPerServer int `yaml:"max_volumes_per_server"`
 	// AllowedPublicKeyDirs are the directories, besides the key directory, a
 	// public key file may be read from.
 	AllowedPublicKeyDirs []string `yaml:"allowed_public_key_dirs"`
@@ -117,6 +130,8 @@ func defaultConfig() *Config {
 			MaxWaitSeconds: 600,
 
 			MaxMutationsPerMinute: 30,
+			MaxNICsPerServer:      4,
+			MaxVolumesPerServer:   4,
 		},
 		Audit: Audit{File: "~/.local/state/devstack-mcp-server/audit.jsonl"},
 	}
@@ -258,7 +273,9 @@ func (c *Config) validate(lines lineMap) []Issue {
 		"policy.max_volume_gb": c.Policy.MaxVolumeGB,
 	}
 	limits["policy.max_mutations_per_minute"] = c.Policy.MaxMutationsPerMinute
-	for _, path := range []string{"policy.max_servers", "policy.max_vcpus", "policy.max_ram_mb", "policy.max_volume_gb", "policy.max_mutations_per_minute"} {
+	limits["policy.max_nics_per_server"] = c.Policy.MaxNICsPerServer
+	limits["policy.max_volumes_per_server"] = c.Policy.MaxVolumesPerServer
+	for _, path := range []string{"policy.max_servers", "policy.max_vcpus", "policy.max_ram_mb", "policy.max_volume_gb", "policy.max_mutations_per_minute", "policy.max_nics_per_server", "policy.max_volumes_per_server"} {
 		if limits[path] < 0 {
 			add(path, "must not be negative (0 means no limit)")
 		}
@@ -268,6 +285,17 @@ func (c *Config) validate(lines lineMap) []Issue {
 	}
 	if !namePrefixPattern.MatchString(c.Policy.NamePrefix) {
 		add("policy.name_prefix", "must be empty or start with a lower case letter and hold only lower case letters, digits and '-' (up to 21 characters), got %q", c.Policy.NamePrefix)
+	}
+	for _, entry := range []struct {
+		path string
+		list []string
+	}{{"policy.allowed_ports", c.Policy.AllowedPorts}, {"policy.allowed_volumes", c.Policy.AllowedVolumes}} {
+		path := entry.path
+		for _, ref := range entry.list {
+			if strings.TrimSpace(ref) == "" || strings.IndexFunc(ref, unicode.IsControl) >= 0 {
+				add(path, "an entry must be a port or volume name or id, without control characters")
+			}
+		}
 	}
 	for _, dir := range c.Policy.AllowedPublicKeyDirs {
 		if !filepath.IsAbs(ExpandPath(dir)) {

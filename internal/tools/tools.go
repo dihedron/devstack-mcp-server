@@ -59,6 +59,7 @@ func Register(s *server.MCPServer, d Deps) error {
 	d.limiter = policy.NewLimiter(d.Policy.RateLimit(), time.Now)
 	d.locks = newKeyedMutex()
 	entries := d.readTools()
+	entries = append(entries, d.existingTools()...)
 	entries = append(entries, d.keypairTools()...)
 	entries = append(entries, d.serverTools()...)
 	for _, t := range entries {

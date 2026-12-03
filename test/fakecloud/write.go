@@ -29,8 +29,30 @@ type FloatingIP struct {
 	ID, Address, NetworkID, PortID, Description string
 }
 
-type port struct {
-	ID, DeviceID, NetworkID, IP string
+// Port is a Neutron port. A port made by the test (AddPort) is "existing": a
+// server that is booted on it releases it when it is deleted; a port that a
+// server made for itself goes with the server.
+type Port struct {
+	ID, Name, NetworkID, IP string
+	// DeviceID and DeviceOwner say what the port is bound to; both empty is free.
+	DeviceID, DeviceOwner string
+	// Status is DOWN for a free port.
+	Status   string
+	existing bool
+}
+
+// Volume is a Cinder volume.
+type Volume struct {
+	ID, Name   string
+	SizeGB     int
+	Type       string
+	Status     string // available, in-use
+	Bootable   bool
+	Multiattch bool
+	// AttachedTo is the id of the server the volume is attached to.
+	AttachedTo string
+	// deleteWithServer is what the boot request said about the volume.
+	deleteWithServer bool
 }
 
 type failRule struct {
@@ -40,12 +62,16 @@ type failRule struct {
 
 // writeState is what the write operations create, on top of the seeded data.
 type writeState struct {
-	groups     []SecurityGroup
-	floating   []FloatingIP
-	ports      []port
-	nextIP     int
-	buildPolls int    // reads of a new server in BUILD before it settles
-	failBuild  string // when set, new servers end in ERROR with this fault
+	groups   []SecurityGroup
+	floating []FloatingIP
+	ports    []Port
+	volumes  []Volume
+	// taken says what somebody else grabs just before the next server is created
+	takePorts   []string
+	takeVolumes []string
+	nextIP      int
+	buildPolls  int    // reads of a new server in BUILD before it settles
+	failBuild   string // when set, new servers end in ERROR with this fault
 }
 
 // SetBuildPolls sets how many reads of a new server show it in BUILD before it
@@ -206,13 +232,24 @@ func (c *Cloud) serveWrite(w http.ResponseWriter, r *http.Request, body []byte) 
 				c.settle(&c.data.servers[i])
 			}
 			return false
+		case r.Method == http.MethodGet && action == "os-volume_attachments":
+			if i < 0 {
+				missing("Instance " + id)
+				return true
+			}
+			out := []any{}
+			for _, a := range c.data.servers[i].attachments {
+				out = append(out, map[string]any{"id": a.volumeID, "volumeId": a.volumeID, "serverId": id, "device": a.device})
+			}
+			reply(200, map[string]any{"volumeAttachments": out})
 		case r.Method == http.MethodDelete && action == "":
 			if i < 0 {
 				missing("Instance " + id)
 				return true
 			}
 			c.data.servers = slices.Delete(c.data.servers, i, i+1)
-			c.state.ports = slices.DeleteFunc(c.state.ports, func(p port) bool { return p.DeviceID == id })
+			c.state.ports = slices.DeleteFunc(c.state.ports, func(p Port) bool { return p.DeviceID == id && !p.existing })
+			c.release(id)
 			for j := range c.state.floating {
 				if c.state.floating[j].PortID != "" && !c.hasPort(c.state.floating[j].PortID) {
 					c.state.floating[j].PortID = ""
@@ -329,14 +366,31 @@ func (c *Cloud) serveWrite(w http.ResponseWriter, r *http.Request, body []byte) 
 		}
 		reply(http.StatusNotFound, map[string]any{"NeutronError": map[string]any{"message": "Security group rule not found"}})
 
+	// ---- volumes (Cinder)
+	case r.Method == http.MethodGet && path == "/volume/v3/p-1/volumes/detail":
+		out := []any{}
+		for _, v := range c.state.volumes {
+			attachments := []any{}
+			if v.AttachedTo != "" {
+				attachments = append(attachments, map[string]any{"server_id": v.AttachedTo, "volume_id": v.ID})
+			}
+			out = append(out, map[string]any{"id": v.ID, "name": v.Name, "size": v.SizeGB, "status": v.Status, "volume_type": v.Type,
+				"bootable": fmt.Sprint(v.Bootable), "multiattach": v.Multiattch, "attachments": attachments})
+		}
+		reply(200, map[string]any{"volumes": out})
+
 	// ---- ports and floating IPs
 	case r.Method == http.MethodGet && path == neutronPrefix+"ports":
 		device := r.URL.Query().Get("device_id")
 		out := []any{}
 		for _, p := range c.state.ports {
 			if device == "" || p.DeviceID == device {
-				out = append(out, map[string]any{"id": p.ID, "device_id": p.DeviceID, "network_id": p.NetworkID, "status": "ACTIVE",
-					"fixed_ips": []any{map[string]any{"ip_address": p.IP, "subnet_id": p.NetworkID + "-subnet-a"}}})
+				status := p.Status
+				if status == "" {
+					status = "ACTIVE"
+				}
+				out = append(out, map[string]any{"id": p.ID, "name": p.Name, "device_id": p.DeviceID, "device_owner": p.DeviceOwner, "network_id": p.NetworkID, "status": status,
+					"mac_address": "fa:16:3e:00:00:02", "fixed_ips": []any{map[string]any{"ip_address": p.IP, "subnet_id": p.NetworkID + "-subnet-a"}}})
 			}
 		}
 		reply(200, map[string]any{"ports": out})
@@ -418,6 +472,12 @@ func (c *Cloud) createServer(w http.ResponseWriter, body []byte, reply func(int,
 			SecurityGroups []map[string]string `json:"security_groups"`
 			Networks       []map[string]string `json:"networks"`
 			UserData       string              `json:"user_data"`
+			BlockDevices   []struct {
+				UUID                string `json:"uuid"`
+				SourceType          string `json:"source_type"`
+				BootIndex           int    `json:"boot_index"`
+				DeleteOnTermination bool   `json:"delete_on_termination"`
+			} `json:"block_device_mapping_v2"`
 		} `json:"server"`
 	}
 	if json.Unmarshal(body, &req) != nil || req.Server.Name == "" {
@@ -425,6 +485,18 @@ func (c *Cloud) createServer(w http.ResponseWriter, body []byte, reply func(int,
 		return
 	}
 	s := req.Server
+	// somebody else was quicker than the caller's check
+	for _, id := range c.state.takePorts {
+		if i := slices.IndexFunc(c.state.ports, func(p Port) bool { return p.ID == id }); i >= 0 {
+			c.state.ports[i].DeviceID, c.state.ports[i].DeviceOwner, c.state.ports[i].Status = "someone-elses-server", "compute:nova", "ACTIVE"
+		}
+	}
+	for _, id := range c.state.takeVolumes {
+		if i := slices.IndexFunc(c.state.volumes, func(v Volume) bool { return v.ID == id }); i >= 0 {
+			c.state.volumes[i].Status, c.state.volumes[i].AttachedTo = "in-use", "someone-elses-server"
+		}
+	}
+	c.state.takePorts, c.state.takeVolumes = nil, nil
 	if !slices.ContainsFunc(c.data.flavors, func(f Flavor) bool { return f.ID == s.FlavorRef }) {
 		badRequest("Invalid flavorRef provided.")
 		return
@@ -446,12 +518,39 @@ func (c *Cloud) createServer(w http.ResponseWriter, body []byte, reply func(int,
 		groups = append(groups, g["name"])
 	}
 	network := ""
-	if len(s.Networks) > 0 {
-		network = s.Networks[0]["uuid"]
-		if !slices.ContainsFunc(c.data.networks, func(n Network) bool { return n.ID == network }) {
+	var portIDs []string
+	for _, n := range s.Networks {
+		if id := n["port"]; id != "" {
+			i := slices.IndexFunc(c.state.ports, func(p Port) bool { return p.ID == id })
+			if i < 0 {
+				badRequest("Neither network nor port " + id + " could be found.")
+				return
+			}
+			if c.state.ports[i].DeviceID != "" {
+				reply(http.StatusConflict, map[string]any{"conflictingRequest": map[string]any{"code": 409, "message": "Port " + id + " is still in use."}})
+				return
+			}
+			portIDs = append(portIDs, id)
+			continue
+		}
+		network = n["uuid"]
+		if !slices.ContainsFunc(c.data.networks, func(have Network) bool { return have.ID == network }) {
 			badRequest("Network " + network + " could not be found.")
 			return
 		}
+	}
+	var volumeIDs []string
+	for _, b := range s.BlockDevices {
+		if b.SourceType != "volume" {
+			continue
+		}
+		i := slices.IndexFunc(c.state.volumes, func(v Volume) bool { return v.ID == b.UUID })
+		if i < 0 || c.state.volumes[i].Status != "available" {
+			badRequest("Invalid volume: Volume " + b.UUID + " status must be available or downloading to reserve.")
+			return
+		}
+		volumeIDs = append(volumeIDs, b.UUID)
+		c.state.volumes[i].deleteWithServer = b.DeleteOnTermination
 	}
 	polls := c.state.buildPolls
 	if polls == 0 {
@@ -461,6 +560,17 @@ func (c *Cloud) createServer(w http.ResponseWriter, body []byte, reply func(int,
 		ID: c.newID(), Name: s.Name, Status: "BUILD", ImageID: s.ImageRef, FlavorID: s.FlavorRef, KeyName: s.KeyName,
 		Created: time.Now().UTC(), Metadata: s.Metadata, SecurityGroups: groups, ConsoleLog: "booting\n",
 		buildPolls: polls, networkID: network, failBuild: c.state.failBuild,
+	}
+	// the server takes its existing ports and volumes at once, as Nova does
+	for _, id := range portIDs {
+		i := slices.IndexFunc(c.state.ports, func(p Port) bool { return p.ID == id })
+		c.state.ports[i].DeviceID, c.state.ports[i].DeviceOwner, c.state.ports[i].Status = server.ID, "compute:nova", "ACTIVE"
+		server.portIDs = append(server.portIDs, id)
+	}
+	for n, id := range volumeIDs {
+		i := slices.IndexFunc(c.state.volumes, func(v Volume) bool { return v.ID == id })
+		c.state.volumes[i].Status, c.state.volumes[i].AttachedTo = "in-use", server.ID
+		server.attachments = append(server.attachments, attachment{volumeID: id, device: "/dev/vd" + string(rune('b'+n))})
 	}
 	c.data.servers = append(c.data.servers, server)
 	reply(http.StatusAccepted, map[string]any{"server": map[string]any{"id": server.ID, "security_groups": []any{}, "links": []any{}}})
@@ -484,13 +594,41 @@ func (c *Cloud) settle(s *Server) {
 		if n.ID == s.networkID {
 			ip := c.ip("10.0.0", 10)
 			s.Addresses = append(s.Addresses, Address{Network: n.Name, Addr: ip})
-			c.state.ports = append(c.state.ports, port{ID: c.newID(), DeviceID: s.ID, NetworkID: n.ID, IP: ip})
+			c.state.ports = append(c.state.ports, Port{ID: c.newID(), DeviceID: s.ID, DeviceOwner: "compute:nova", NetworkID: n.ID, IP: ip, Status: "ACTIVE"})
+		}
+	}
+	for _, id := range s.portIDs {
+		for _, p := range c.state.ports {
+			if p.ID == id {
+				s.Addresses = append(s.Addresses, Address{Network: networkName(c.data.networks, p.NetworkID), Addr: p.IP})
+			}
 		}
 	}
 }
 
+// release frees what a deleted server held: its existing ports are unbound and
+// kept, its volumes are kept unless the boot request said to delete them.
+func (c *Cloud) release(serverID string) {
+	for i := range c.state.ports {
+		if p := &c.state.ports[i]; p.DeviceID == serverID && p.existing {
+			p.DeviceID, p.DeviceOwner, p.Status = "", "", "DOWN"
+		}
+	}
+	kept := c.state.volumes[:0]
+	for _, v := range c.state.volumes {
+		if v.AttachedTo == serverID {
+			if v.deleteWithServer {
+				continue
+			}
+			v.Status, v.AttachedTo = "available", ""
+		}
+		kept = append(kept, v)
+	}
+	c.state.volumes = kept
+}
+
 func (c *Cloud) hasPort(id string) bool {
-	return slices.ContainsFunc(c.state.ports, func(p port) bool { return p.ID == id })
+	return slices.ContainsFunc(c.state.ports, func(p Port) bool { return p.ID == id })
 }
 
 func groupJSON(g SecurityGroup) map[string]any {
@@ -534,4 +672,58 @@ func (c *Cloud) PortOf(serverID string) string {
 		}
 	}
 	return ""
+}
+
+// AddPort seeds an existing port. A zero Status is DOWN, which is what a port
+// that nothing is bound to has.
+func (c *Cloud) AddPort(p Port) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p.ID == "" {
+		p.ID = c.newID()
+	}
+	if p.Status == "" {
+		p.Status = "DOWN"
+		if p.DeviceID != "" {
+			p.Status = "ACTIVE"
+		}
+	}
+	p.existing = true
+	c.state.ports = append(c.state.ports, p)
+}
+
+// AddVolume seeds a volume. A zero Status is available.
+func (c *Cloud) AddVolume(v Volume) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if v.ID == "" {
+		v.ID = c.newID()
+	}
+	if v.Status == "" {
+		v.Status = "available"
+	}
+	c.state.volumes = append(c.state.volumes, v)
+}
+
+// Ports and Volumes are copies of what the cloud holds.
+func (c *Cloud) Ports() []Port {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.state.ports)
+}
+
+// Volumes is a copy of the volumes.
+func (c *Cloud) Volumes() []Volume {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.state.volumes)
+}
+
+// TakeOnNextCreate makes somebody else take these ports and volumes (by id)
+// just before the next server is created: the check of the caller was right
+// when it was made and is wrong by the time the server is booted.
+func (c *Cloud) TakeOnNextCreate(ports, volumes []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.state.takePorts, c.state.takeVolumes = ports, volumes
 }

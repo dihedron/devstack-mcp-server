@@ -79,10 +79,15 @@ type SSHAccess struct {
 
 // CreateServerOptions is what a new server is made of.
 type CreateServerOptions struct {
-	Name             string
-	ImageID          string
-	FlavorID         string
-	NetworkID        string
+	Name     string
+	ImageID  string
+	FlavorID string
+	// NetworkID, if not empty, is a network to create a new port on.
+	NetworkID string
+	// PortIDs are existing ports to boot on, in order; VolumeIDs are existing
+	// volumes to attach. Neither is ever deleted with the server.
+	PortIDs          []string
+	VolumeIDs        []string
 	KeyName          string
 	SecurityGroup    string
 	AvailabilityZone string
@@ -91,4 +96,45 @@ type CreateServerOptions struct {
 	// BootVolumeGB, if positive, boots from a new volume of this size, deleted
 	// with the server.
 	BootVolumeGB int
+}
+
+// Port is a Neutron port.
+type Port struct {
+	ID string
+	// Name is text of the cloud: untrusted.
+	Name        string
+	NetworkID   string
+	FixedIPs    []string
+	MAC, Status string
+	// DeviceID and DeviceOwner say what the port is bound to.
+	DeviceID, DeviceOwner string
+}
+
+// Free reports whether nothing is bound to the port and it is down: only such
+// a port can be given to a new server.
+func (p Port) Free() bool { return p.DeviceID == "" && p.DeviceOwner == "" && p.Status == "DOWN" }
+
+// Volume is a Cinder volume.
+type Volume struct {
+	ID string
+	// Name is text of the cloud: untrusted.
+	Name        string
+	SizeGB      int
+	Type        string
+	Status      string
+	Bootable    bool
+	Multiattach bool
+	// Attached is how many servers it is attached to.
+	Attached int
+}
+
+// Free reports whether the volume can be attached as a data disk: available,
+// attached to nothing, not bootable (a system disk) and not shared.
+func (v Volume) Free() bool {
+	return v.Status == "available" && v.Attached == 0 && !v.Bootable && !v.Multiattach
+}
+
+// VolumeAttachment is a volume attached to a server.
+type VolumeAttachment struct {
+	VolumeID, Device string
 }

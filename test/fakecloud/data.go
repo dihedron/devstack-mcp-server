@@ -61,10 +61,15 @@ type Server struct {
 
 	// buildPolls is how many reads of a BUILD server are left before it
 	// becomes ACTIVE (or ERROR); networkID is where it will get its address.
-	buildPolls int
-	networkID  string
-	failBuild  string
+	buildPolls  int
+	networkID   string
+	failBuild   string
+	portIDs     []string
+	attachments []attachment
 }
+
+// attachment is a volume attached to a server.
+type attachment struct{ volumeID, device string }
 
 type data struct {
 	images   []Image

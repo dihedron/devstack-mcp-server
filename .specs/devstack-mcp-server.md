@@ -100,8 +100,8 @@ policy:
   allow_existing_volumes: false  # attach volumes that already exist (5.3.1)
   allowed_ports: []              # names or ids of the existing ports that may be attached; empty: any free port on an allowed network (discouraged)
   allowed_volumes: []            # names or ids of the existing volumes that may be attached; empty: any free volume of the project (discouraged)
-  max_nics_per_server: 4         # ports of one server, new and existing
-  max_volumes_per_server: 4      # data volumes of one server, existing ones
+  max_nics_per_server: 4         # ports of one server, new and existing (0: no limit, never more than 6)
+  max_volumes_per_server: 4      # data volumes of one server, existing ones (0: no limit, never more than 6)
   manage_unmanaged: false      # act on servers this server did not create
   allow_delete: true           # false: the delete tools are not even registered
   max_wait_seconds: 600
@@ -203,6 +203,8 @@ Rules, all checked **before** the first mutating call (a failure is `policy_deni
 - *Read-only view.* `list_ports` and `list_volumes` (5.1) let the agent find candidates; names and descriptions they return are cloud-controlled text and come under `untrusted` (T-4). `dry_run` reports the verdict for ports and volumes too.
 
 The result gains `ports` (id, network, fixed IPs, `existing`) and `volumes` (id, size, device, `existing`) and the `warnings` list.
+
+As built: references are validated before use (`policy.ResourceRef`: an id or a name of up to 128 printable characters, no control, path or shell characters; a name that two resources share is a `conflict` that lists their ids). The existing ports come first in the boot request, in the order given, then the new port if `network` was named. The ids are recorded in the server's metadata (`mcp-ports`, `mcp-volumes`), which is how the idempotency check, `delete_server` (`released_ports`, `released_volumes`) and `get_quota` (`attached_existing`) tell them from what the server made; a list is therefore at most 6 long whatever the limits say. With only existing ports no security group is made or used, and `security_group` is ignored (an `ssh_source_cidr` is still validated). A floating IP goes on the first existing port. When the cloud refuses the boot because another party took a port or a volume, the call re-reads them and answers `conflict` naming what was taken. Existing volumes are requested with `delete_on_termination: false`; Nova and Cinder, not this server, unbind and free them when the server goes. The two list tools and the `ports` and `volumes` arguments of `create_server` are advertised only when the policy allows them; an argument sent anyway is refused with the rule's name.
 
 **Other server tools**
 

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/dihedron/devstack-mcp-server/internal/config"
 	"github.com/dihedron/devstack-mcp-server/internal/keys"
@@ -363,4 +364,68 @@ func (p *Policy) Confirm(confirmation string, names ...string) error {
 		return nil
 	}
 	return &Error{Code: CodeConfirmation, Rule: "confirm_name", Message: "confirm_name must repeat the name of the resource to destroy exactly"}
+}
+
+// ---- existing ports and volumes -----------------------------------------------
+
+// maxAttached is the most existing ports or volumes of one server: the server
+// records their ids in a metadata value, which Nova limits to 255 characters.
+const maxAttached = 6
+
+// ExistingPorts refuses attaching existing ports unless the operator allows it.
+func (p *Policy) ExistingPorts() error {
+	if !p.cfg.AllowExistingPorts {
+		return denied("allow_existing_ports", "attaching existing ports is not allowed")
+	}
+	return nil
+}
+
+// ExistingVolumes refuses attaching existing volumes unless the operator allows it.
+func (p *Policy) ExistingVolumes() error {
+	if !p.cfg.AllowExistingVolumes {
+		return denied("allow_existing_volumes", "attaching existing volumes is not allowed")
+	}
+	return nil
+}
+
+// AllowsPort reports whether a port, by id or name, may be attached.
+func (p *Policy) AllowsPort(id, name string) bool {
+	return allows(p.cfg.AllowedPorts, id) || (len(p.cfg.AllowedPorts) > 0 && name != "" && slices.Contains(p.cfg.AllowedPorts, name))
+}
+
+// AllowsVolume reports whether a volume, by id or name, may be attached.
+func (p *Policy) AllowsVolume(id, name string) bool {
+	return allows(p.cfg.AllowedVolumes, id) || (len(p.cfg.AllowedVolumes) > 0 && name != "" && slices.Contains(p.cfg.AllowedVolumes, name))
+}
+
+// Attachments checks how many ports (new and existing) and existing volumes a
+// server would have.
+func (p *Policy) Attachments(nics, volumes int) error {
+	limit := func(rule string, configured, n int) error {
+		max := maxAttached
+		if configured > 0 && configured < max {
+			max = configured
+		}
+		if n > max {
+			code := CodeQuota
+			return &Error{Code: code, Rule: rule, Message: fmt.Sprintf("%d requested, at most %d allowed", n, max)}
+		}
+		return nil
+	}
+	if err := limit("max_nics_per_server", p.cfg.MaxNICsPerServer, nics); err != nil {
+		return err
+	}
+	return limit("max_volumes_per_server", p.cfg.MaxVolumesPerServer, volumes)
+}
+
+var resourceRefPattern = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} ._:/@+-]{0,127}$`)
+
+// ResourceRef validates what the agent calls a port or a volume: an id or a
+// name, short, printable, never starting with a space or a symbol.
+func (p *Policy) ResourceRef(what, ref string) (string, error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" || !utf8.ValidString(ref) || !resourceRefPattern.MatchString(ref) {
+		return "", invalid(what, "a %s is given by its id or its name: up to 128 letters, digits, spaces and . _ : / @ + -", what)
+	}
+	return ref, nil
 }

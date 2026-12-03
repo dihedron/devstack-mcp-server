@@ -149,7 +149,7 @@ func TestFloatingIPLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.AttachFloatingIP(ctx, "net-2", id); err == nil {
+	if _, err := client.AttachFloatingIP(ctx, "net-2", id, ""); err == nil {
 		t.Error("a server that is still building has no port")
 	}
 	if _, err := client.Wait(ctx, id, time.Millisecond, func(s Server) bool { return s.Status == "ACTIVE" }, nil); err != nil {
@@ -158,14 +158,14 @@ func TestFloatingIPLifecycle(t *testing.T) {
 	if got, err := client.ServerFloatingIP(ctx, id); err != nil || got != nil {
 		t.Fatalf("none yet: %v %+v", err, got)
 	}
-	fip, err := client.AttachFloatingIP(ctx, "net-2", id)
+	fip, err := client.AttachFloatingIP(ctx, "net-2", id, "")
 	if err != nil || !fip.Managed || fip.Address == "" {
 		t.Fatalf("attach: %v %+v", err, fip)
 	}
 	if got, err := client.ServerFloatingIP(ctx, id); err != nil || got == nil || got.ID != fip.ID || !got.Managed {
 		t.Fatalf("lookup: %v %+v", err, got)
 	}
-	if _, err := client.AttachFloatingIP(ctx, "net-1", id); err == nil {
+	if _, err := client.AttachFloatingIP(ctx, "net-1", id, ""); err == nil {
 		t.Error("a floating IP comes from an external network")
 	}
 	// dissociate keeps the address, release deletes it

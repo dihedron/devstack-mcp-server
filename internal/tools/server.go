@@ -24,23 +24,30 @@ func (d Deps) waitTimeout() time.Duration { return d.Policy.Wait(0) + 30*time.Se
 func (d Deps) serverTools() []entry {
 	wait := mcp.WithBoolean("wait", mcp.Description("Wait until the server has reached its state (default true), up to the policy's limit."))
 	server := mcp.WithString("server", mcp.Required(), mcp.Description("The name (with or without the policy's prefix) or the id of a server this server created."))
+	create := mutatingTool("create_server",
+		"Creates a VM and the way to log into it: a key pair (an existing one, an imported public key, or one generated here), an SSH-only security group, the server and, if asked, a floating IP. Everything is checked against the policy and the quotas first; if a step fails, what this call created is removed. Returns the address, the login name, the ssh command and an Ansible inventory entry.",
+		false, true,
+		mcp.WithString("name", mcp.Required(), mcp.Description("The name of the server: lower case letters, digits and '-'. The policy's prefix is put in front.")),
+		mcp.WithString("image", mcp.Description("The name of the image (default from the policy file).")),
+		mcp.WithString("flavor", mcp.Description("The name of the flavor (default from the policy file).")),
+		mcp.WithString("network", mcp.Description("The name of the network (default from the policy file).")),
+		mcp.WithObject("key", mcp.Required(), mcp.Description(`How you will log in. Exactly one of {"existing": "<key pair name>"}, {"import": {"name": "...", "public_key": "ssh-ed25519 ..."}} or {"generate": {"name": "...", "type": "ed25519"}}.`)),
+		mcp.WithString("security_group", mcp.Description("An existing security group to use as it is. Without it, the policy's SSH group is created if needed and opened to the allowed sources.")),
+		mcp.WithString("ssh_source_cidr", mcp.Description("Open SSH to this CIDR only (inside the policy's allowed sources). Not with security_group.")),
+		mcp.WithBoolean("floating_ip", mcp.Description("Give the server a floating IP (needs the policy's permission and wait).")),
+		mcp.WithNumber("volume_gb", mcp.Description("Boot from a new volume of this many GB, deleted with the server.")),
+		mcp.WithString("user_data", mcp.Description("cloud-init user data; refused unless the policy allows it.")),
+		mcp.WithObject("metadata", mcp.Description("Up to 10 string pairs; 'managed-by' and keys starting with 'mcp-' are reserved.")),
+		wait)
+	// the arguments of the existing resources are offered only when the policy allows them
+	if d.Policy.ExistingPorts() == nil {
+		mcp.WithArray("ports", mcp.WithStringItems(), mcp.Description("Existing free network ports to boot the server on, by id or name (see list_ports). The ports are attached as they are. Without 'network', no new port is made."))(&create)
+	}
+	if d.Policy.ExistingVolumes() == nil {
+		mcp.WithArray("volumes", mcp.WithStringItems(), mcp.Description("Existing free volumes to attach as data disks, by id or name (see list_volumes). They are attached, not formatted or mounted, and they stay when the server is deleted."))(&create)
+	}
 	tools := []entry{
-		{tool: mutatingTool("create_server",
-			"Creates a VM and the way to log into it: a key pair (an existing one, an imported public key, or one generated here), an SSH-only security group, the server and, if asked, a floating IP. Everything is checked against the policy and the quotas first; if a step fails, what this call created is removed. Returns the address, the login name, the ssh command and an Ansible inventory entry.",
-			false, true,
-			mcp.WithString("name", mcp.Required(), mcp.Description("The name of the server: lower case letters, digits and '-'. The policy's prefix is put in front.")),
-			mcp.WithString("image", mcp.Description("The name of the image (default from the policy file).")),
-			mcp.WithString("flavor", mcp.Description("The name of the flavor (default from the policy file).")),
-			mcp.WithString("network", mcp.Description("The name of the network (default from the policy file).")),
-			mcp.WithObject("key", mcp.Required(), mcp.Description(`How you will log in. Exactly one of {"existing": "<key pair name>"}, {"import": {"name": "...", "public_key": "ssh-ed25519 ..."}} or {"generate": {"name": "...", "type": "ed25519"}}.`)),
-			mcp.WithString("security_group", mcp.Description("An existing security group to use as it is. Without it, the policy's SSH group is created if needed and opened to the allowed sources.")),
-			mcp.WithString("ssh_source_cidr", mcp.Description("Open SSH to this CIDR only (inside the policy's allowed sources). Not with security_group.")),
-			mcp.WithBoolean("floating_ip", mcp.Description("Give the server a floating IP (needs the policy's permission and wait).")),
-			mcp.WithNumber("volume_gb", mcp.Description("Boot from a new volume of this many GB, deleted with the server.")),
-			mcp.WithString("user_data", mcp.Description("cloud-init user data; refused unless the policy allows it.")),
-			mcp.WithObject("metadata", mcp.Description("Up to 10 string pairs; 'managed-by' and keys starting with 'mcp-' are reserved.")),
-			wait),
-			handler: d.mutate("create_server", d.createServer), timeout: d.waitTimeout()},
+		{tool: create, handler: d.mutate("create_server", d.createServer), timeout: d.waitTimeout()},
 		{tool: mutatingTool("start_server", "Starts a stopped server this server created. Starting a running server is not an error.", false, true, server, wait),
 			handler: d.mutate("start_server", d.power("start")), timeout: d.waitTimeout()},
 		{tool: mutatingTool("stop_server", "Stops a running server this server created. Stopping a stopped server is not an error.", false, true, server, wait),
@@ -79,15 +86,19 @@ type keyPlan struct {
 
 type createPlan struct {
 	name, image, flavor, network string
-	key                          keyPlan
-	group                        string
-	explicitGroup                bool
-	sources                      []netip.Prefix
-	floating                     bool
-	volumeGB                     int
-	userData                     string
-	metadata                     map[string]string
-	wait, dry                    bool
+	// portRefs and volumeRefs are the existing ports and volumes the agent named.
+	portRefs, volumeRefs []string
+	// freshNIC says that a new port is made, on network.
+	freshNIC      bool
+	key           keyPlan
+	group         string
+	explicitGroup bool
+	sources       []netip.Prefix
+	floating      bool
+	volumeGB      int
+	userData      string
+	metadata      map[string]string
+	wait, dry     bool
 }
 
 // defaultOr is the agent's value, else the configured default.
@@ -104,7 +115,7 @@ func defaultOr(given, def, what, setting string) (string, error) {
 // parseCreate reads and checks the arguments against the policy, without
 // touching the cloud.
 func (d Deps) parseCreate(args arguments) (*createPlan, error) {
-	if err := args.only("name", "image", "flavor", "network", "key", "security_group", "ssh_source_cidr", "floating_ip", "volume_gb", "user_data", "metadata", "wait", "dry_run"); err != nil {
+	if err := args.only("name", "image", "flavor", "network", "key", "security_group", "ssh_source_cidr", "floating_ip", "volume_gb", "user_data", "metadata", "ports", "volumes", "wait", "dry_run"); err != nil {
 		return nil, err
 	}
 	var plan createPlan
@@ -113,6 +124,12 @@ func (d Deps) parseCreate(args arguments) (*createPlan, error) {
 		return nil, err
 	}
 	if plan.name, err = d.Policy.ServerName(name); err != nil {
+		return nil, err
+	}
+	if plan.portRefs, err = d.parseRefs(args, "ports", "port", d.Policy.ExistingPorts); err != nil {
+		return nil, err
+	}
+	if plan.volumeRefs, err = d.parseRefs(args, "volumes", "volume", d.Policy.ExistingVolumes); err != nil {
 		return nil, err
 	}
 	for _, f := range []struct {
@@ -128,12 +145,23 @@ func (d Deps) parseCreate(args arguments) (*createPlan, error) {
 		if err != nil {
 			return nil, err
 		}
+		if f.key == "network" && given == "" && len(plan.portRefs) > 0 {
+			continue // the existing ports are the NICs: no new port from the default network
+		}
 		if *f.into, err = defaultOr(given, f.def, f.what, f.setting); err != nil {
 			return nil, err
 		}
 		if err := f.check(*f.into); err != nil {
 			return nil, err
 		}
+	}
+	plan.freshNIC = plan.network != ""
+	nics := len(plan.portRefs)
+	if plan.freshNIC {
+		nics++
+	}
+	if err := d.Policy.Attachments(nics, len(plan.volumeRefs)); err != nil {
+		return nil, err
 	}
 	if plan.key, err = d.parseKey(args); err != nil {
 		return nil, err
@@ -152,6 +180,13 @@ func (d Deps) parseCreate(args arguments) (*createPlan, error) {
 		return nil, invalidArgf("ssh_source_cidr opens the policy's SSH group: it cannot be combined with security_group, which is used as it is")
 	case group != "":
 		plan.group, plan.explicitGroup = group, true
+	case !plan.freshNIC:
+		// only existing ports: their security groups are theirs, none is made
+		if cidr != "" {
+			if _, err := d.Policy.SSHSource(cidr); err != nil {
+				return nil, err
+			}
+		}
 	default:
 		if plan.group = d.Config.Defaults.SecurityGroup; plan.group == "" {
 			return nil, invalidArgf("no security_group was given and none is configured (defaults.security_group)")
@@ -166,6 +201,7 @@ func (d Deps) parseCreate(args arguments) (*createPlan, error) {
 			return nil, &policy.Error{Code: policy.CodeDenied, Rule: "ssh_source_cidrs", Message: "no source is configured for SSH rules"}
 		}
 	}
+	plan.explicitGroup = plan.explicitGroup && plan.freshNIC
 
 	if plan.floating, err = args.flag("floating_ip", false); err != nil {
 		return nil, err
@@ -296,6 +332,9 @@ type resolved struct {
 	network  devstack.Network
 	floatNet devstack.Network
 	servers  []devstack.Server
+	ports    []devstack.Port
+	volumes  []devstack.Volume
+	networks []devstack.Network
 	keyName  string
 	// existing is the managed server that already has the name and the spec.
 	existing *devstack.Server
@@ -339,8 +378,17 @@ func (d Deps) resolve(ctx context.Context, plan *createPlan) (*resolved, error) 
 	if err != nil {
 		return nil, err
 	}
-	if res.network, found = byName(networks, plan.network, func(n devstack.Network) string { return n.Name }); !found {
-		return nil, notFoundf("no network is named %s: see list_networks", sanitizeLine(plan.network, 60))
+	res.networks = networks
+	if plan.freshNIC {
+		if res.network, found = byName(networks, plan.network, func(n devstack.Network) string { return n.Name }); !found {
+			return nil, notFoundf("no network is named %s: see list_networks", sanitizeLine(plan.network, 60))
+		}
+	}
+	if res.ports, err = d.resolvePorts(ctx, plan.portRefs, networks); err != nil {
+		return nil, err
+	}
+	if res.volumes, err = d.resolveVolumes(ctx, plan.volumeRefs); err != nil {
+		return nil, err
 	}
 	if plan.floating {
 		name := d.Config.Defaults.FloatingIPNetwork
@@ -385,13 +433,19 @@ func (d Deps) resolve(ctx context.Context, plan *createPlan) (*resolved, error) 
 		if s.Name != plan.name {
 			continue
 		}
-		if !d.managed(s) || !d.sameSpec(s, plan, res.keyName) {
+		if !d.managed(s) || !d.sameSpec(s, plan, &res) {
 			return nil, conflictf("a server named %s already exists (%s) and it is not the one these arguments describe", plan.name, s.ID)
 		}
 		res.existing = &res.servers[i]
 		return &res, nil
 	}
 
+	if err := freePorts(res.ports); err != nil {
+		return nil, err
+	}
+	if err := freeVolumes(res.volumes); err != nil {
+		return nil, err
+	}
 	if plan.key.mode != "existing" && keypairExists(keypairs, res.keyName) {
 		return nil, conflictf("a key pair named %s already exists: use it with key.existing", res.keyName)
 	}
@@ -423,14 +477,17 @@ func (d Deps) resolve(ctx context.Context, plan *createPlan) (*resolved, error) 
 
 // sameSpec reports whether a server is what a plan describes, for the
 // idempotent answer: image, flavor, key pair and network.
-func (d Deps) sameSpec(s devstack.Server, plan *createPlan, keyName string) bool {
-	if s.FlavorName != plan.flavor || s.KeyName != keyName {
+func (d Deps) sameSpec(s devstack.Server, plan *createPlan, res *resolved) bool {
+	if s.FlavorName != plan.flavor || s.KeyName != res.keyName {
+		return false
+	}
+	if idList(portIDs(res.ports)) != idList(metadataIDs(s, portsMetadata)) || idList(volumeIDs(res.volumes)) != idList(metadataIDs(s, volumesMetadata)) {
 		return false
 	}
 	if s.ImageID != "" && s.ImageName != plan.image {
 		return false
 	}
-	if len(s.Addresses) > 0 && !slices.ContainsFunc(s.Addresses, func(a devstack.Address) bool { return a.Network == plan.network }) {
+	if plan.freshNIC && len(s.Addresses) > 0 && !slices.ContainsFunc(s.Addresses, func(a devstack.Address) bool { return a.Network == plan.network }) {
 		return false
 	}
 	return true
@@ -460,12 +517,17 @@ func (d Deps) createServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 		return fail(ctx, err), nil
 	}
 	defer d.locks.lock("server:" + plan.name)()
+	unlockExisting, err := d.lockExisting(ctx, plan)
+	if err != nil {
+		return fail(ctx, err), nil
+	}
+	defer unlockExisting()
 	res, err := d.resolve(ctx, plan)
 	if err != nil {
 		return fail(ctx, err), nil
 	}
 	if res.existing != nil {
-		answer, err := d.createdAnswer(ctx, *res.existing, res.image, d.existingKey(plan, res.keyName), true, nil)
+		answer, err := d.createdAnswer(ctx, *res.existing, res, d.existingKey(plan, res.keyName), true, nil)
 		if err != nil {
 			return fail(ctx, err), nil
 		}
@@ -476,6 +538,7 @@ func (d Deps) createServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 			"server": plan.name, "image": plan.image, "flavor": plan.flavor, "network": plan.network,
 			"key": map[string]any{"mode": plan.key.mode, "name": res.keyName}, "security_group": plan.group,
 			"floating_ip": plan.floating, "volume_gb": plan.volumeGB,
+			"existing_ports": portIDs(res.ports), "existing_volumes": volumeIDs(res.volumes), "new_port": plan.freshNIC,
 		}, "verdict": "allowed by the policy and the quotas"})
 	}
 
@@ -526,8 +589,8 @@ func (d Deps) createServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 		keyInfo = keyReport{Name: res.keyName, Fingerprint: pair.Fingerprint, PrivateKeyPath: pair.PrivateKeyPath}
 	}
 
-	// the security group
-	if !plan.explicitGroup {
+	// the security group: only a new port has a use for it
+	if plan.freshNIC && !plan.explicitGroup {
 		report("preparing the SSH security group")
 		access, err := d.Client.EnsureSSHAccess(ctx, plan.group, plan.sources)
 		if access != nil && (access.GroupCreated || len(access.RuleIDs) > 0) {
@@ -554,17 +617,30 @@ func (d Deps) createServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 	if plan.volumeGB > 0 {
 		metadata[volumeMetadata] = fmt.Sprint(plan.volumeGB)
 	}
-	id, err := d.Client.CreateServer(ctx, devstack.CreateServerOptions{
-		Name: plan.name, ImageID: res.image.ID, FlavorID: res.flavor.ID, NetworkID: res.network.ID, KeyName: res.keyName,
-		SecurityGroup: plan.group, AvailabilityZone: d.Config.Defaults.AvailabilityZone, UserData: plan.userData,
-		Metadata: metadata, BootVolumeGB: plan.volumeGB,
-	})
+	if len(res.ports) > 0 {
+		metadata[portsMetadata] = idList(portIDs(res.ports))
+	}
+	if len(res.volumes) > 0 {
+		metadata[volumesMetadata] = idList(volumeIDs(res.volumes))
+	}
+	options := devstack.CreateServerOptions{
+		Name: plan.name, ImageID: res.image.ID, FlavorID: res.flavor.ID, KeyName: res.keyName,
+		AvailabilityZone: d.Config.Defaults.AvailabilityZone, UserData: plan.userData,
+		Metadata: metadata, BootVolumeGB: plan.volumeGB, PortIDs: portIDs(res.ports), VolumeIDs: volumeIDs(res.volumes),
+	}
+	if plan.freshNIC {
+		options.NetworkID, options.SecurityGroup = res.network.ID, plan.group
+	}
+	id, err := d.Client.CreateServer(ctx, options)
 	if err != nil {
-		return rollback(err), nil
+		return rollback(d.explainAttachFailure(ctx, res, err)), nil
 	}
 	m.did("server", id)
-	undos = append(undos, undoStep{"server " + plan.name, func(c context.Context) error { return d.Client.DeleteServer(c, id) }})
-
+	label := "server " + plan.name
+	if len(res.ports)+len(res.volumes) > 0 {
+		label += " (its existing ports and volumes are released, not deleted)"
+	}
+	undos = append(undos, undoStep{label, func(c context.Context) error { return d.Client.DeleteServer(c, id) }})
 	var warnings []string
 	var server *devstack.Server
 	if plan.wait {
@@ -595,7 +671,11 @@ func (d Deps) createServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 
 	if plan.floating && server.Status == "ACTIVE" {
 		report("allocating the floating IP")
-		fip, err := d.Client.AttachFloatingIP(ctx, res.floatNet.ID, id)
+		port := ""
+		if len(res.ports) > 0 {
+			port = res.ports[0].ID // the first existing port is the one the address goes on
+		}
+		fip, err := d.Client.AttachFloatingIP(ctx, res.floatNet.ID, id, port)
 		if err != nil {
 			return rollback(err), nil
 		}
@@ -605,7 +685,7 @@ func (d Deps) createServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 		}
 	}
 
-	answer, err := d.createdAnswer(ctx, *server, res.image, keyInfo, false, warnings)
+	answer, err := d.createdAnswer(ctx, *server, res, keyInfo, false, warnings)
 	if err != nil {
 		return fail(ctx, err), nil
 	}
@@ -634,7 +714,8 @@ func (d Deps) existingKey(plan *createPlan, name string) keyReport {
 
 // createdAnswer describes a server for create_server: where it is, how to
 // log in, and the inventory entry for it.
-func (d Deps) createdAnswer(ctx context.Context, s devstack.Server, image devstack.Image, key keyReport, already bool, warnings []string) (map[string]any, error) {
+func (d Deps) createdAnswer(ctx context.Context, s devstack.Server, res *resolved, key keyReport, already bool, warnings []string) (map[string]any, error) {
+	image := res.image
 	out := map[string]any{"id": s.ID, "name": s.Name, "status": s.Status, "already_existed": already, "keypair": key}
 	var fixed, floating string
 	for _, a := range s.Addresses {
@@ -677,6 +758,21 @@ func (d Deps) createdAnswer(ctx context.Context, s devstack.Server, image devsta
 			out["ssh_command"] = command + " " + host.user + "@" + host.address
 		}
 		out["ansible_inventory"] = map[string]any{host.alias: entry}
+	}
+	sizes := map[string]int{}
+	for _, v := range res.volumes {
+		sizes[v.ID] = v.SizeGB
+	}
+	ports, volumes, more := d.attachmentsAnswer(ctx, s.ID, portIDs(res.ports), volumeIDs(res.volumes), sizes, res.networks)
+	if len(ports) > 0 {
+		out["ports"] = ports
+	}
+	if len(volumes) > 0 {
+		out["volumes"] = volumes
+	}
+	warnings = append(warnings, more...)
+	if len(res.ports) > 0 {
+		warnings = append(warnings, "the existing ports are attached as they are: their security groups and addresses are not changed by this server, so security_group and ssh_source_cidr do not apply to them")
 	}
 	if len(warnings) > 0 {
 		out["warnings"] = warnings
@@ -834,6 +930,12 @@ func (d Deps) deleteServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 	}
 	m.did("server", s.ID)
 	answer["deleted"] = true
+	if released := metadataIDs(*s, portsMetadata); len(released) > 0 {
+		answer["released_ports"] = released
+	}
+	if released := metadataIDs(*s, volumesMetadata); len(released) > 0 {
+		answer["released_volumes"] = released
+	}
 
 	if deleteKey && s.KeyName != "" {
 		switch {
@@ -919,7 +1021,7 @@ func (d Deps) attachFloatingIP(ctx context.Context, req mcp.CallToolRequest, m *
 	if dry {
 		return ok(ctx, map[string]any{"dry_run": true, "would_attach_floating_ip_from": name, "server": s.Name})
 	}
-	fip, err := d.Client.AttachFloatingIP(ctx, network.ID, s.ID)
+	fip, err := d.Client.AttachFloatingIP(ctx, network.ID, s.ID, "")
 	if err != nil {
 		return fail(ctx, err), nil
 	}

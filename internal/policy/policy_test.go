@@ -423,3 +423,100 @@ func TestSSHSourcesAndConfirm(t *testing.T) {
 		}
 	}
 }
+
+func TestExistingResourcesAreOptIn(t *testing.T) {
+	p, _ := New(base())
+	for _, err := range []error{p.ExistingPorts(), p.ExistingVolumes()} {
+		var perr *Error
+		if !errors.As(err, &perr) || perr.Code != CodeDenied || !strings.HasPrefix(perr.Rule, "allow_existing_") {
+			t.Errorf("off by default: %v", err)
+		}
+	}
+	cfg := base()
+	cfg.AllowExistingPorts, cfg.AllowExistingVolumes = true, true
+	p, _ = New(cfg)
+	if p.ExistingPorts() != nil || p.ExistingVolumes() != nil {
+		t.Error("the operator allowed them")
+	}
+}
+
+func TestAllowedPortsAndVolumes(t *testing.T) {
+	cfg := base()
+	p, _ := New(cfg)
+	if !p.AllowsPort("p-1", "any") || !p.AllowsVolume("v-1", "any") {
+		t.Error("an empty list allows any")
+	}
+	cfg.AllowedPorts, cfg.AllowedVolumes = []string{"p-1", "reserved-port"}, []string{"v-1", "scratch"}
+	p, _ = New(cfg)
+	for _, tc := range []struct {
+		id, name  string
+		port, vol bool
+	}{
+		{"p-1", "", true, false}, {"x", "reserved-port", true, false}, {"x", "other", false, false}, {"x", "", false, false},
+		{"v-1", "", false, true}, {"x", "scratch", false, true},
+	} {
+		if p.AllowsPort(tc.id, tc.name) != tc.port || p.AllowsVolume(tc.id, tc.name) != tc.vol {
+			t.Errorf("%+v: port %v volume %v", tc, p.AllowsPort(tc.id, tc.name), p.AllowsVolume(tc.id, tc.name))
+		}
+	}
+}
+
+func TestAttachmentLimits(t *testing.T) {
+	cfg := base()
+	cfg.MaxNICsPerServer, cfg.MaxVolumesPerServer = 2, 3
+	p, _ := New(cfg)
+	if err := p.Attachments(2, 3); err != nil {
+		t.Errorf("at the limit: %v", err)
+	}
+	for _, tc := range []struct {
+		nics, volumes int
+		rule          string
+	}{{3, 0, "max_nics_per_server"}, {0, 4, "max_volumes_per_server"}} {
+		var perr *Error
+		if err := p.Attachments(tc.nics, tc.volumes); !errors.As(err, &perr) || perr.Rule != tc.rule || perr.Code != CodeQuota {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+	// no configured limit is still bounded by what the metadata can record
+	cfg.MaxNICsPerServer, cfg.MaxVolumesPerServer = 0, 0
+	p, _ = New(cfg)
+	if p.Attachments(6, 6) != nil || p.Attachments(7, 0) == nil || p.Attachments(0, 7) == nil {
+		t.Error("the hard cap is 6")
+	}
+}
+
+func TestResourceRef(t *testing.T) {
+	p, _ := New(base())
+	for _, good := range []string{"11111111-1111-1111-1111-111111111111", "data volume", "db_1.backup", " padded "} {
+		if _, err := p.ResourceRef("volume", good); err != nil {
+			t.Errorf("%q: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"", "  ", "a\nb", "a\x00b", "../x", ";rm", "-x", strings.Repeat("a", 129), "\xff\xfe", "a\u202eb", "x`y"} {
+		if _, err := p.ResourceRef("volume", bad); err == nil {
+			t.Errorf("%q must be refused", bad)
+		}
+	}
+}
+
+func FuzzResourceRef(f *testing.F) {
+	for _, seed := range []string{"", "x", "11111111-1111-1111-1111-111111111111", "a b", "../x", "a\nb", "\xff", strings.Repeat("a", 200)} {
+		f.Add(seed)
+	}
+	p, _ := New(base())
+	f.Fuzz(func(t *testing.T, ref string) {
+		got, err := p.ResourceRef("port", ref)
+		if err != nil {
+			return
+		}
+		// what is accepted is short, printable, and has no path or control characters
+		if len(got) == 0 || len(got) > 128 || strings.ContainsAny(got, "\x00\n\r\t;`$|&<>\"'\\") {
+			t.Errorf("accepted %q", got)
+		}
+		for _, r := range got {
+			if r < ' ' || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == 0x202e {
+				t.Errorf("accepted a control character in %q", got)
+			}
+		}
+	})
+}

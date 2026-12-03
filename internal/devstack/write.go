@@ -165,8 +165,16 @@ func (c *Client) CreateServer(ctx context.Context, o CreateServerOptions) (strin
 	}
 	opts := servers.CreateOpts{
 		Name: o.Name, FlavorRef: o.FlavorID, Metadata: o.Metadata, AvailabilityZone: o.AvailabilityZone,
-		Networks: []servers.Network{{UUID: o.NetworkID}},
 	}
+	// the existing ports first, in the order given, then a new one if asked
+	var networks []servers.Network
+	for _, id := range o.PortIDs {
+		networks = append(networks, servers.Network{Port: id})
+	}
+	if o.NetworkID != "" {
+		networks = append(networks, servers.Network{UUID: o.NetworkID})
+	}
+	opts.Networks = networks
 	if o.SecurityGroup != "" {
 		opts.SecurityGroups = []string{o.SecurityGroup}
 	}
@@ -180,6 +188,12 @@ func (c *Client) CreateServer(ctx context.Context, o CreateServerOptions) (strin
 		}}
 	} else {
 		opts.ImageRef = o.ImageID
+	}
+	// existing volumes are data disks and stay when the server goes
+	for _, id := range o.VolumeIDs {
+		opts.BlockDevice = append(opts.BlockDevice, servers.BlockDevice{
+			UUID: id, SourceType: servers.SourceVolume, DestinationType: servers.DestinationVolume, BootIndex: -1, DeleteOnTermination: false,
+		})
 	}
 	var builder servers.CreateOptsBuilder = opts
 	if o.KeyName != "" {
@@ -287,10 +301,14 @@ func (c *Client) serverPort(ctx context.Context, serverID string) (string, error
 // AttachFloatingIP allocates a floating IP on a network and associates it with
 // the server. The address is tagged as this server's, so that only it is
 // released later.
-func (c *Client) AttachFloatingIP(ctx context.Context, networkID, serverID string) (*FloatingIP, error) {
-	port, err := c.serverPort(ctx, serverID)
-	if err != nil {
-		return nil, err
+// A portID, if given, is the port to put it on; else the first port of the server.
+func (c *Client) AttachFloatingIP(ctx context.Context, networkID, serverID, portID string) (*FloatingIP, error) {
+	port := portID
+	if port == "" {
+		var err error
+		if port, err = c.serverPort(ctx, serverID); err != nil {
+			return nil, err
+		}
 	}
 	sc, err := c.network(ctx)
 	if err != nil {

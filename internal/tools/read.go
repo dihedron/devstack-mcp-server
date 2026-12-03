@@ -338,6 +338,7 @@ func (d Deps) getQuota(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 	}
 	use := d.usageOf(servers)
 	pol := d.Config.Policy
+	attachedPorts, attachedVolumes := d.attachedCounts(servers)
 	// the cloud reports an unlimited quota as -1
 	return ok(ctx, map[string]any{
 		"cloud": map[string]quotaView{
@@ -352,5 +353,7 @@ func (d Deps) getQuota(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 			"ram_mb":    policyLimit(use.RAMMB, pol.MaxRAMMB),
 			"volume_gb": policyLimit(use.VolumeGB, pol.MaxVolumeGB),
 		},
+		// existing resources the managed servers hold: not counted in the limits above
+		"attached_existing": map[string]int{"ports": attachedPorts, "volumes": attachedVolumes},
 	})
 }

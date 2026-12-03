@@ -42,6 +42,10 @@ type Client struct {
 	// provider, read without a lock (by errors too, to scrub the token)
 	authMu  sync.Mutex
 	current atomic.Pointer[gophercloud.ProviderClient]
+
+	// services caches the client of each service, found in the catalog once
+	servicesMu sync.Mutex
+	services   map[string]*gophercloud.ServiceClient
 }
 
 // New prepares a client for a cloud: it checks what it can without the network

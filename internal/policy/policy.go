@@ -230,7 +230,16 @@ func (p *Policy) withPrefix(name string) string {
 	return p.cfg.NamePrefix + name
 }
 
-// IsManagedName reports whether a name carries the policy's prefix.
+// MatchesPrefix reports whether a server's name is one this policy could have
+// given: it carries the prefix, or there is no prefix. A server is ours when it
+// also has the ownership tag; either alone can be forged by another user of
+// the project.
+func (p *Policy) MatchesPrefix(name string) bool {
+	return strings.HasPrefix(name, p.cfg.NamePrefix)
+}
+
+// IsManagedName reports whether a name carries the policy's prefix; with no
+// prefix configured no name does (key pairs have no tag to tell them by).
 func (p *Policy) IsManagedName(name string) bool {
 	return p.cfg.NamePrefix != "" && strings.HasPrefix(name, p.cfg.NamePrefix)
 }

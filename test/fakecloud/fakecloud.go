@@ -55,6 +55,7 @@ type Cloud struct {
 	leak     bool
 	failures map[string]int // path prefix -> status to return
 
+	data      data
 	authCalls int
 	mutating  int
 	requests  []string
@@ -179,7 +180,7 @@ func (c *Cloud) serve(w http.ResponseWriter, r *http.Request) {
 	delay, leak := c.delay, c.leak
 	c.requests = append(c.requests, r.Method+" "+r.URL.Path)
 	isToken := r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/v3/auth/tokens")
-	if r.Method != http.MethodGet && r.Method != http.MethodHead && !isToken {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !isToken && !isConsoleRead(r, body) {
 		c.mutating++
 	}
 	status := 0
@@ -225,12 +226,7 @@ func (c *Cloud) serve(w http.ResponseWriter, r *http.Request) {
 		}}})
 	case r.Method == http.MethodGet && r.URL.Path == "/compute/v2.1/limits":
 		c.serveLimits(w)
-	case r.Method == http.MethodGet && r.URL.Path == "/compute/v2.1/flavors/detail":
-		writeJSON(w, 200, map[string]any{"flavors": []any{}})
-	case r.Method == http.MethodGet && r.URL.Path == "/network/v2.0/networks":
-		writeJSON(w, 200, map[string]any{"networks": []any{}})
-	case r.Method == http.MethodGet && r.URL.Path == "/image/v2/images":
-		writeJSON(w, 200, map[string]any{"images": []any{}})
+	case c.serveData(w, r, body):
 	default:
 		fail(http.StatusNotFound, "not found: "+r.Method+" "+r.URL.Path)
 	}
@@ -333,4 +329,10 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	if err := json.NewEncoder(w).Encode(v); err != nil {
 		fmt.Println("fakecloud: writing a response:", err)
 	}
+}
+
+// isConsoleRead reports whether a request is the console output action: a POST
+// that only reads.
+func isConsoleRead(r *http.Request, body []byte) bool {
+	return r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/action") && strings.Contains(string(body), "os-getConsoleOutput")
 }

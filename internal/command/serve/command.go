@@ -8,6 +8,8 @@ import (
 
 	"github.com/dihedron/devstack-mcp-server/internal/config"
 	"github.com/dihedron/devstack-mcp-server/internal/devstack"
+	"github.com/dihedron/devstack-mcp-server/internal/policy"
+	"github.com/dihedron/devstack-mcp-server/internal/tools"
 	"github.com/dihedron/devstack-mcp-server/pkg/metadata"
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -29,11 +31,22 @@ func (cmd *Serve) Execute(args []string) error {
 	}
 	// the client authenticates at its first call; building it checks the way
 	// to authenticate and the CA bundle now
-	if _, err := devstack.New(resolved.Cloud); err != nil {
+	client, err := devstack.New(resolved.Cloud)
+	if err != nil {
 		return fmt.Errorf("preparing the cloud client: %w", err)
 	}
+	rules, err := policy.New(resolved.Config.Policy)
+	if err != nil {
+		return fmt.Errorf("preparing the policy: %w", err)
+	}
 
-	mcpServer := server.NewMCPServer("DevStack", metadata.Version, server.WithToolCapabilities(false))
+	mcpServer := server.NewMCPServer("DevStack", metadata.Version,
+		server.WithToolCapabilities(false), server.WithRecovery())
+	if err := tools.Register(mcpServer, tools.Deps{
+		Client: client, Policy: rules, Config: resolved.Config, Cloud: resolved.Cloud.Name,
+	}); err != nil {
+		return fmt.Errorf("registering the tools: %w", err)
+	}
 
 	slog.Info("serving MCP over stdio", "cloud", resolved.Cloud.Name, "config", resolved.ConfigPath)
 	// SIGTERM and SIGINT cancel the server's context: that is a normal stop

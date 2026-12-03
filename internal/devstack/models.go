@@ -1,0 +1,59 @@
+package devstack
+
+import "time"
+
+// Image is a Glance image.
+type Image struct {
+	ID, Name, Status string
+	MinDiskGB        int
+	MinRAMMB         int
+	// AdminUser is the image's os_admin_user property: the login name the image
+	// says it has, if it says.
+	AdminUser string
+}
+
+// Flavor is a Nova flavor.
+type Flavor struct {
+	ID, Name string
+	VCPUs    int
+	RAMMB    int
+	DiskGB   int
+}
+
+// Network is a Neutron network with the CIDRs of its subnets.
+type Network struct {
+	ID, Name string
+	External bool
+	CIDRs    []string
+}
+
+// Keypair is a Nova key pair; the key material is deliberately not read.
+type Keypair struct {
+	Name, Type, Fingerprint string
+}
+
+// Address is an address of a server.
+type Address struct {
+	Network, Addr string
+	// Floating says whether it is a floating address (else fixed).
+	Floating bool
+}
+
+// Server is a Nova server with the names of its image and flavor resolved.
+type Server struct {
+	ID, Name, Status   string
+	ImageID, ImageName string
+	FlavorID           string
+	FlavorName         string
+	FlavorVCPUs        int
+	FlavorRAMMB        int
+	FlavorDiskGB       int
+	KeyName            string
+	Created            time.Time
+	Metadata           map[string]string
+	Addresses          []Address
+	SecurityGroups     []string
+	// Fault is the message of the server's fault, if it has one. It is text of
+	// the cloud: untrusted.
+	Fault string
+}

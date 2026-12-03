@@ -90,7 +90,7 @@ func (c *Client) probe(ctx context.Context, name string, provider *gophercloud.P
 	known error, read func(*gophercloud.ServiceClient) error,
 ) Service {
 	service := Service{Name: name}
-	sc, err := newClient(provider, c.endpointOpts())
+	sc, err := c.serviceClient(provider, name, newClient)
 	if err != nil {
 		service.Err = &Error{Code: CodeCloudError, Message: name + ": no endpoint in the catalog for this region and interface", err: err}
 		return service
@@ -126,7 +126,7 @@ func (c *Client) Limits(ctx context.Context) (*Limits, error) {
 }
 
 func (c *Client) limits(ctx context.Context, provider *gophercloud.ProviderClient) (*Limits, error) {
-	sc, err := openstack.NewComputeV2(provider, c.endpointOpts())
+	sc, err := c.serviceClient(provider, "compute", openstack.NewComputeV2)
 	if err != nil {
 		return nil, &Error{Code: CodeCloudError, Message: "compute: no endpoint in the catalog for this region and interface", err: err}
 	}

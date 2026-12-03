@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/dihedron/devstack-mcp-server/test/fakecloud"
 )
 
 // TestMain lets the test binary act as the real program when it re-runs itself.
@@ -31,13 +33,16 @@ func TestServeOverStdio(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	fake := fakecloud.New(t)
+	fake.AddImage(fakecloud.Image{ID: "img-1", Name: "ubuntu-24.04", Status: "active"})
+
 	dir := t.TempDir()
 	cloudsPath := filepath.Join(dir, "clouds.yaml")
 	configPath := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(cloudsPath, []byte("clouds:\n  test:\n    auth:\n      auth_url: https://keystone.example.com/v3\n      username: u\n      password: p\n      user_domain_name: Default\n      project_name: demo\n"), 0o600); err != nil {
+	if err := os.WriteFile(cloudsPath, []byte("clouds:\n  test:\n    auth:\n      auth_url: "+fake.AuthURL()+"\n      username: "+fakecloud.DefaultUser+"\n      password: "+fakecloud.DefaultPassword+"\n      user_domain_name: "+fakecloud.DefaultDomain+"\n      project_name: "+fakecloud.DefaultProject+"\n    region_name: "+fakecloud.DefaultRegion+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(configPath, []byte("cloud: test\nclouds_file: "+cloudsPath+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("cloud: test\nallow_insecure_tls: true\nclouds_file: "+cloudsPath+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -81,6 +86,17 @@ func TestServeOverStdio(t *testing.T) {
 	tools := call(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
 	if !strings.Contains(tools, fmt.Sprintf("%q", "tools")) {
 		t.Errorf("tools/list did not return a tool list: %s", tools)
+	}
+
+	for _, name := range []string{"list_images", "list_servers", "get_quota", "get_ansible_inventory"} {
+		if !strings.Contains(tools, fmt.Sprintf("%q", name)) {
+			t.Errorf("tools/list does not offer %s: %s", name, tools)
+		}
+	}
+	// a real call, through the whole stack, to the fake cloud
+	images := call(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_images","arguments":{}}}`)
+	if !strings.Contains(images, "ubuntu-24.04") {
+		t.Errorf("list_images did not return the seeded image: %s", images)
 	}
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {

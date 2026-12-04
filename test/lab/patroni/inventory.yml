@@ -1,0 +1,22 @@
+# Built from the devstack MCP server's get_ansible_inventory output,
+# plus the cluster (10.10.0.x) address of each node in cluster_ip.
+all:
+  children:
+    patroni:
+      hosts:
+        mcp-pg-a:
+          ansible_host: 172.24.4.12
+          cluster_ip: 10.10.0.11
+          node_name: pg-a
+        mcp-pg-b:
+          ansible_host: 172.24.4.235
+          cluster_ip: 10.10.0.12
+          node_name: pg-b
+        mcp-pg-c:
+          ansible_host: 172.24.4.16
+          cluster_ip: 10.10.0.13
+          node_name: pg-c
+      vars:
+        ansible_user: ubuntu
+        ansible_ssh_private_key_file: /data/workspaces/gomods/devstack-mcp-server/test/lab/.state/keys/mcp-pg-lab
+        ansible_python_interpreter: /usr/bin/python3

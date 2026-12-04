@@ -136,7 +136,7 @@ func (c *Cloud) serveData(w http.ResponseWriter, r *http.Request, body []byte) b
 				continue
 			}
 			for _, f := range c.state.floating {
-				if f.PortID == p.ID {
+				if f.PortID == p.ID && !c.state.staleIPs {
 					d.servers[i].Addresses = append(slices.Clone(d.servers[i].Addresses), Address{Network: networkName(d.networks, p.NetworkID), Addr: f.Address, Floating: true})
 				}
 			}

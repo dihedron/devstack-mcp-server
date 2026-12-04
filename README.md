@@ -50,6 +50,18 @@ devstack-mcp-server serve          # MCP over stdio
 devstack-mcp-server version -v     # build information
 ```
 
+## Lab
+
+`test/lab/` builds a throw-away DevStack on a libvirt VM with nested KVM and runs the server against it ([spec](.specs/devstack-mcp-server-lab.md)). It needs x86-64 Linux with nested virtualisation, libvirt, Ansible, about 20 GiB of free memory and 70 GiB of disk.
+
+```bash
+test/lab/lab.sh up      # 20 to 40 minutes the first time
+test/lab/lab.sh test    # acceptance tests
+test/lab/lab.sh stop    # keep it for later; "start" resumes, "down" removes it
+```
+
+`test/lab/lab.sh patroni up` preallocates three ports and three volumes for an agent to build a PostgreSQL + Patroni cluster on; `patroni down` removes the cluster and them ([spec](.specs/devstack-mcp-server-lab-patroni.md)). `test/lab/patroni/` holds the instruction given to the agent, and the playbook and inventory it produced; rerun it from that directory with `ansible-playbook -i inventory.yml playbook.yml`. The cluster has no TLS and is not fit for production. Remove it before `lab.sh test`: its VMs use up the policy's limits.
+
 ## Known Vulnerabilities
 
 `make vuln` lists one accepted finding (`ACCEPTED_VULNS` in `custom.mk`) and passes; any other finding fails it.

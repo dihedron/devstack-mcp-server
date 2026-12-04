@@ -81,6 +81,25 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+// Keystone answers 404 for a credential it does not know: that is a refused
+// login, not a missing resource (delete_server reads not_found as "gone").
+func TestUnknownApplicationCredentialIsAnAuthFailure(t *testing.T) {
+	fake := fakecloud.New(t)
+	cloud := &config.Cloud{
+		Name:     "test",
+		AuthType: "v3applicationcredential",
+		Auth: config.Auth{
+			AuthURL:                     fake.AuthURL(),
+			ApplicationCredentialID:     "deleted-credential",
+			ApplicationCredentialSecret: config.Secret(fakecloud.AppCredentialSecret),
+		},
+	}
+	_, err := newClient(t, cloud).Servers(context.Background())
+	if codeOf(err) != CodeCloudAuthFailed {
+		t.Fatalf("expected %s, got %v", CodeCloudAuthFailed, err)
+	}
+}
+
 func TestApplicationCredential(t *testing.T) {
 	fake := fakecloud.New(t)
 	cloud := &config.Cloud{

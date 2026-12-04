@@ -1,6 +1,6 @@
 # devstack-mcp-server: lab and overnight chaos plan
 
-- **Status:** proposed, **not started**; needs the user's go-ahead (AGENTS.md rules 10 and 14)
+- **Status:** smoke lab (section 1) built and passing, see `.specs/devstack-mcp-server-lab.md`; the soak and chaos run (section 2) is **not started** and needs the user's go-ahead (AGENTS.md rules 10 and 14)
 - **Spec:** `.specs/devstack-mcp-server.md`, section 10
 
 ## 1. Smoke lab (about 1 hour once the environment exists)

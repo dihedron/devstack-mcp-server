@@ -294,6 +294,11 @@ func (c *Cloud) issueToken(w http.ResponseWriter, body []byte, fail func(int, st
 		ok = a.ID == AppCredentialID && a.Secret == AppCredentialSecret
 	}
 	c.mu.Unlock()
+	// as Keystone does for a credential it does not know
+	if a := req.Auth.Identity.AppCred; req.Auth.Identity.Methods[0] == "application_credential" && a.ID != AppCredentialID {
+		fail(http.StatusNotFound, "Could not find Application Credential.")
+		return
+	}
 	if !ok {
 		fail(http.StatusUnauthorized, "The request you have made requires authentication.")
 		return

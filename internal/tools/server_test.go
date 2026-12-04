@@ -87,6 +87,18 @@ func TestCreateServerWithFloatingIPAndVolume(t *testing.T) {
 	}
 }
 
+// Nova lists a new floating IP only after a while: the answer still gives it.
+func TestCreateServerGivesTheFloatingIPNovaDoesNotListYet(t *testing.T) {
+	e := newEnv(t, nil)
+	e.fake.StaleAddresses()
+	res := e.ok("create_server", map[string]any{"name": "pub", "key": existingKey(), "floating_ip": true})
+	address, _ := res.JSON["address"].(string)
+	command, _ := res.JSON["ssh_command"].(string)
+	if !strings.HasPrefix(address, "203.0.113.") || !strings.HasSuffix(command, "@"+address) {
+		t.Errorf("got %s", res.Text)
+	}
+}
+
 // S-2: every limit refuses before anything changes.
 func TestPolicyRefusesBeforeAnyChange(t *testing.T) {
 	cases := []struct {

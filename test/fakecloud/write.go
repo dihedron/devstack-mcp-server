@@ -70,6 +70,7 @@ type writeState struct {
 	takePorts   []string
 	takeVolumes []string
 	nextIP      int
+	staleIPs    bool // servers do not list their floating IPs yet
 	buildPolls  int    // reads of a new server in BUILD before it settles
 	failBuild   string // when set, new servers end in ERROR with this fault
 }
@@ -87,6 +88,14 @@ func (c *Cloud) FailBuilds(fault string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.state.failBuild = fault
+}
+
+// StaleAddresses leaves floating IPs out of the servers' addresses, as Nova
+// does until its network cache catches up with Neutron.
+func (c *Cloud) StaleAddresses() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.state.staleIPs = true
 }
 
 // Keypairs, SecurityGroups, FloatingIPs are copies of what the cloud holds.
@@ -536,6 +545,17 @@ func (c *Cloud) createServer(w http.ResponseWriter, body []byte, reply func(int,
 		network = n["uuid"]
 		if !slices.ContainsFunc(c.data.networks, func(have Network) bool { return have.ID == network }) {
 			badRequest("Network " + network + " could not be found.")
+			return
+		}
+	}
+	// as Nova: with a block device mapping, something must be the boot device
+	if len(s.BlockDevices) > 0 {
+		boot := false
+		for _, b := range s.BlockDevices {
+			boot = boot || b.BootIndex == 0
+		}
+		if !boot {
+			badRequest("Block Device Mapping is Invalid: Boot sequence for the instance and image/block device mapping combination is not valid.")
 			return
 		}
 	}

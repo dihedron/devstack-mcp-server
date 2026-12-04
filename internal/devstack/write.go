@@ -188,6 +188,13 @@ func (c *Client) CreateServer(ctx context.Context, o CreateServerOptions) (strin
 		}}
 	} else {
 		opts.ImageRef = o.ImageID
+		if len(o.VolumeIDs) > 0 {
+			// with data volumes Nova wants the image's disk in the mapping too
+			opts.BlockDevice = []servers.BlockDevice{{
+				UUID: o.ImageID, SourceType: servers.SourceImage, DestinationType: servers.DestinationLocal,
+				BootIndex: 0, DeleteOnTermination: true,
+			}}
+		}
 	}
 	// existing volumes are data disks and stay when the server goes
 	for _, id := range o.VolumeIDs {

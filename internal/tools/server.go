@@ -683,6 +683,10 @@ func (d Deps) createServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 		if refreshed, err := d.Client.FindServer(ctx, id); err == nil {
 			server = refreshed
 		}
+		// Nova lists a new floating IP only once its network cache has caught up
+		if !slices.ContainsFunc(server.Addresses, func(a devstack.Address) bool { return a.Addr == fip.Address }) {
+			server.Addresses = append(server.Addresses, devstack.Address{Addr: fip.Address, Floating: true})
+		}
 	}
 
 	answer, err := d.createdAnswer(ctx, *server, res, keyInfo, false, warnings)

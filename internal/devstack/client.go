@@ -165,7 +165,7 @@ func (c *Client) session(ctx context.Context) (*gophercloud.ProviderClient, erro
 	provider.HTTPClient = *c.http
 	provider.UserAgent.Prepend("devstack-mcp-server")
 	if err := openstack.Authenticate(ctx, provider, opts); err != nil {
-		return nil, c.classify(ctx, "authenticating", err)
+		return nil, c.classifyLogin(ctx, err)
 	}
 	c.current.Store(provider)
 	return provider, nil
@@ -178,4 +178,16 @@ func (c *Client) endpointOpts() gophercloud.EndpointOpts {
 		availability = "public"
 	}
 	return gophercloud.EndpointOpts{Region: c.cloud.RegionName, Availability: gophercloud.Availability(availability)}
+}
+
+// classifyLogin is classify for the authentication request: whatever Keystone
+// says it did not find there is part of the credentials, so it must not pass
+// for a missing resource.
+func (c *Client) classifyLogin(ctx context.Context, err error) error {
+	classified := c.classify(ctx, "authenticating", err)
+	var e *Error
+	if errors.As(classified, &e) && e.Code == CodeNotFound {
+		e.Code = CodeCloudAuthFailed
+	}
+	return classified
 }

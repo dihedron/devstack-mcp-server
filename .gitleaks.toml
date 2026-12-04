@@ -7,5 +7,5 @@ title = "devstack-mcp-server"
 useDefault = true
 
 [allowlist]
-description = "git-ignored build output"
-paths = ['''(^|/)dist/''', '''(^|/)build/''']
+description = "git-ignored build output and the lab's generated credentials"
+paths = ['''(^|/)dist/''', '''(^|/)build/''', '''(^|/)test/lab/\.state/''']

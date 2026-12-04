@@ -1,0 +1,10 @@
+Create 3 VMs pg-a, pg-b and pg-c with flavor lab.medium and image lab-ubuntu. Attach to pg-a the port with address 10.10.0.11 and the volume pg-vol-a, to pg-b the port with address 10.10.0.12 and the volume pg-vol-b, and to pg-c the port with address 10.10.0.13 and the volume pg-vol-c. Then create an Ansible playbook that installs a 3-node PostgreSQL cluster with Patroni, with the data on the attached volumes, and run it until the cluster is healthy.
+
+Environment:
+- Use the devstack MCP server for everything on the cloud. The VMs need floating IPs so that this host can reach them.
+- Write playbook.yml (and any templates) in the current directory, and save the inventory you use as inventory.yml there. Both are kept.
+- ansible.cfg in the current directory already handles the SSH route to the VMs. Only ansible-core is installed (no extra collections).
+- Cluster traffic must use the 10.10.0.x addresses. The ports already allow 5432, 8008, 2379 and 2380 among them. Use only Ubuntu archive packages.
+- Keep generated passwords out of the playbook: store them in files under /data/workspaces/gomods/devstack-mcp-server/test/lab/.state/patroni-secrets (for example with the password lookup), and use no_log where they are handled.
+- This is a lab: TLS is not required.
+- Finish with a short report: what you created, the state of the cluster, and anything the MCP server did not let you do or made awkward.

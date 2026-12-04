@@ -1,0 +1,252 @@
+---
+# 3-node PostgreSQL 16 + Patroni + etcd cluster on Ubuntu 24.04 (archive packages only).
+# Cluster traffic (etcd 2379/2380, Patroni REST 8008, PostgreSQL 5432) uses cluster_ip (10.10.0.x).
+# PostgreSQL data lives on the attached Cinder volume (pg_data_device), mounted at pg_mount.
+# Passwords are generated on the controller into secrets_dir and never written into this file.
+
+- name: Prepare secrets on the controller
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    secrets_dir: /data/workspaces/gomods/devstack-mcp-server/test/lab/.state/patroni-secrets
+  tasks:
+    - name: Secrets directory exists and is private
+      ansible.builtin.file:
+        path: "{{ secrets_dir }}"
+        state: directory
+        mode: "0700"
+
+- name: PostgreSQL / Patroni / etcd cluster
+  hosts: patroni
+  become: true
+  vars:
+    secrets_dir: /data/workspaces/gomods/devstack-mcp-server/test/lab/.state/patroni-secrets
+    pw_spec: "length=32 chars=ascii_letters,digits"
+    pg_superuser_password: "{{ lookup('ansible.builtin.password', secrets_dir ~ '/postgres ' ~ pw_spec) }}"
+    pg_replication_password: "{{ lookup('ansible.builtin.password', secrets_dir ~ '/replicator ' ~ pw_spec) }}"
+    pg_rewind_password: "{{ lookup('ansible.builtin.password', secrets_dir ~ '/rewind_user ' ~ pw_spec) }}"
+    pg_version: 16
+    pg_data_device: /dev/vdb
+    pg_mount: /srv/pgdata
+    pg_data_dir: "{{ pg_mount }}/{{ pg_version }}/data"
+    patroni_scope: pg-lab
+    cluster_cidr: 10.10.0.0/24
+    etcd_data_dir: /var/lib/etcd/default
+    etcd_cluster_token: pg-lab-etcd
+
+  tasks:
+    # ---------------------------------------------------------------- data volume
+    - name: Check the data device is a whole disk that is not the root disk
+      ansible.builtin.command: lsblk -ndo TYPE,MOUNTPOINTS {{ pg_data_device }}
+      register: dev_info
+      changed_when: false
+      failed_when: dev_info.rc != 0 or dev_info.stdout.split()[0] != 'disk'
+
+    - name: Read existing filesystem on the data device
+      ansible.builtin.command: blkid -o value -s TYPE {{ pg_data_device }}
+      register: dev_fs
+      changed_when: false
+      failed_when: dev_fs.rc not in [0, 2]
+
+    - name: Create ext4 filesystem on the data device (only if blank)
+      ansible.builtin.command: mkfs.ext4 -q -L pgdata {{ pg_data_device }}
+      when: dev_fs.stdout | trim == ''
+
+    - name: Read filesystem UUID
+      ansible.builtin.command: blkid -o value -s UUID {{ pg_data_device }}
+      register: dev_uuid
+      changed_when: false
+
+    - name: Mount point exists
+      ansible.builtin.file:
+        path: "{{ pg_mount }}"
+        state: directory
+        mode: "0755"
+
+    - name: Data volume in fstab
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: '\s{{ pg_mount }}\s'
+        line: "UUID={{ dev_uuid.stdout | trim }} {{ pg_mount }} ext4 defaults,noatime,nofail 0 2"
+      register: fstab
+
+    - name: Is the data volume mounted
+      ansible.builtin.command: mountpoint -q {{ pg_mount }}
+      register: mounted
+      changed_when: false
+      failed_when: false
+
+    - name: Mount the data volume
+      ansible.builtin.command: mount {{ pg_mount }}
+      when: mounted.rc != 0
+
+    - name: Reload systemd after fstab change
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: fstab is changed
+
+    # ---------------------------------------------------------------- packages
+    - name: postgresql-common config dir exists before the package is installed
+      ansible.builtin.file:
+        path: /etc/postgresql-common/createcluster.d
+        state: directory
+        mode: "0755"
+
+    - name: Do not let postgresql-common create a default 16/main cluster
+      ansible.builtin.copy:
+        dest: /etc/postgresql-common/createcluster.d/00-no-main-cluster.conf
+        content: "create_main_cluster = false\n"
+        mode: "0644"
+
+    - name: Check which packages are already installed
+      ansible.builtin.package_facts:
+
+    - name: Block service autostart during first install (etcd would start a stray single-node cluster)
+      ansible.builtin.copy:
+        dest: /usr/sbin/policy-rc.d
+        content: "#!/bin/sh\nexit 101\n"
+        mode: "0755"
+      when: "'etcd-server' not in ansible_facts.packages"
+      register: policy_rc
+
+    - name: Install packages from the Ubuntu archive
+      ansible.builtin.apt:
+        name:
+          - postgresql-{{ pg_version }}
+          - postgresql-contrib
+          - patroni
+          - python3-etcd
+          - python3-psycopg2
+          - etcd-server
+          - etcd-client
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Make sure package-started services are stopped before configuring (first install only)
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: stopped
+      loop: [etcd, patroni]
+      when: policy_rc is changed
+
+    - name: Remove stray etcd data from package install (first install only)
+      ansible.builtin.file:
+        path: "{{ etcd_data_dir }}"
+        state: absent
+      when: policy_rc is changed
+
+    - name: Re-allow service autostart
+      ansible.builtin.file:
+        path: /usr/sbin/policy-rc.d
+        state: absent
+
+    - name: Debian PostgreSQL units must not manage the data dir
+      ansible.builtin.systemd_service:
+        name: postgresql
+        state: stopped
+        enabled: false
+
+    # ---------------------------------------------------------------- etcd
+    - name: etcd configuration
+      ansible.builtin.template:
+        src: templates/etcd.default.j2
+        dest: /etc/default/etcd
+        mode: "0644"
+      register: etcd_conf
+
+    - name: Start etcd on all nodes at once (needs quorum to report ready)
+      ansible.builtin.systemd_service:
+        name: etcd
+        state: "{{ 'restarted' if etcd_conf is changed else 'started' }}"
+        enabled: true
+
+    - name: Wait for a healthy etcd cluster
+      ansible.builtin.command: >-
+        etcdctl --endpoints={{ groups['patroni'] | map('extract', hostvars, 'cluster_ip') | map('regex_replace', '^(.*)$', 'http://\1:2379') | join(',') }}
+        endpoint health
+      environment:
+        ETCDCTL_API: "3"
+      register: etcd_health
+      changed_when: false
+      until: etcd_health.rc == 0
+      retries: 20
+      delay: 5
+      run_once: true
+
+    # ---------------------------------------------------------------- patroni
+    - name: PostgreSQL data parent directory on the volume
+      ansible.builtin.file:
+        path: "{{ pg_mount }}/{{ pg_version }}"
+        state: directory
+        owner: postgres
+        group: postgres
+        mode: "0700"
+
+    - name: Patroni configuration
+      ansible.builtin.template:
+        src: templates/patroni.yml.j2
+        dest: /etc/patroni/config.yml
+        owner: postgres
+        group: postgres
+        mode: "0600"
+      no_log: true
+      register: patroni_conf
+
+    - name: Start the bootstrap node first so it becomes the initial leader
+      ansible.builtin.systemd_service:
+        name: patroni
+        state: started
+        enabled: true
+      when: inventory_hostname == groups['patroni'][0]
+
+    - name: Wait for a leader
+      ansible.builtin.uri:
+        url: "http://{{ cluster_ip }}:8008/cluster"
+        return_content: true
+      register: c
+      until: >-
+        c.status == 200 and
+        (c.json.members | selectattr('role', 'equalto', 'leader') | selectattr('state', 'equalto', 'running') | list | length) == 1
+      retries: 30
+      delay: 5
+      when: inventory_hostname == groups['patroni'][0]
+
+    - name: Start Patroni on the other nodes
+      ansible.builtin.systemd_service:
+        name: patroni
+        state: started
+        enabled: true
+
+    - name: Reload Patroni when its configuration changed
+      ansible.builtin.systemd_service:
+        name: patroni
+        state: reloaded
+      when: patroni_conf is changed
+
+    - name: Wait until the cluster is healthy (1 running leader, 2 streaming replicas, no lag)
+      ansible.builtin.uri:
+        url: "http://{{ cluster_ip }}:8008/cluster"
+        return_content: true
+      register: cluster
+      until: >-
+        cluster.status == 200 and
+        (cluster.json.members | length) == 3 and
+        (cluster.json.members | selectattr('role', 'equalto', 'leader') | selectattr('state', 'equalto', 'running') | list | length) == 1 and
+        (cluster.json.members | selectattr('role', 'equalto', 'replica') | selectattr('state', 'equalto', 'streaming') | list | length) == 2 and
+        (cluster.json.members | selectattr('role', 'equalto', 'replica') | map(attribute='lag') | map('int') | max) == 0
+      retries: 60
+      delay: 5
+      run_once: true
+
+    - name: Show cluster
+      ansible.builtin.command: patronictl -c /etc/patroni/config.yml list
+      register: plist
+      changed_when: false
+      run_once: true
+
+    - name: Cluster state
+      ansible.builtin.debug:
+        msg: "{{ plist.stdout_lines }}"
+      run_once: true

@@ -8,12 +8,13 @@
 | `policy_denied` | the policy forbids it; the message names the rule and what is allowed |
 | `quota_exceeded` | a policy limit or the cloud's quota would be exceeded |
 | `not_found` | the resource does not exist |
-| `not_managed` | the resource is not the server's own and `manage_unmanaged` is off |
+| `not_managed` | the resource is not the server's own and `manage.unmanaged` is off |
 | `conflict` | the name or resource is taken, or was taken meanwhile |
 | `confirmation_mismatch` | `confirm_name` is not the real name |
 | `timeout` | a wait ran out |
 | `cloud_unavailable` | the cloud did not answer |
 | `cloud_auth_failed` | the cloud refused the credentials |
+| `cloud_forbidden` | the cloud's own rules forbid it; carries its reason |
 | `cloud_error` | the cloud failed; carries its fault text, truncated and scrubbed |
 | `internal` | a bug; recovered and logged with the request identifier |
 
@@ -46,8 +47,24 @@ The adversaries are a prompt-injected or confused agent, which is the principal 
 | T-17 | a panic ending the session | recovery per call, `internal` and the request identifier |
 | T-18 | attaching someone else's volume or a system disk | existing volumes off by default; allow-list; only available, non-bootable, non-multiattach volumes |
 | T-19 | hijacking a network identity through an existing port | existing ports off by default; allow-lists; only free ports; never edited; races end in `conflict` |
-| T-20 | destroying a pre-existing resource through rollback or deletion | existing ports and volumes are released, never deleted; only resources created by the call are removed |
+| T-20 | destroying a pre-existing resource through rollback or deletion | existing ports and volumes are released, never deleted; only resources made for the machine are removed |
+| T-21 | the mount script destroying data on a volume | a filesystem is made only on a device with no signature; never forced; disks found by volume id |
+| T-22 | command injection through mount points | a strict character set and a prefix list, checked again where the script is written; fuzzed |
+| T-23 | the agent's shell obtaining the credentials from the vault | SPIRE selectors on user, group and binary path; set-group-ID; one OpenBao policy per identity |
+| T-24 | the user capturing the SVID or credentials through the real binary | system configuration only, no overrides, environment dropped, no core dumps, pinned CA |
+| T-25 | a user reading another user's secret | the OpenBao policy is bound to the SVID's subject |
+| T-26 | secrets left on disk, in logs or in core dumps | memory only, masked type, scrubbed errors, no response bodies quoted, core dumps off |
+| T-27 | the agent editing the restrictions | no tool reaches the configuration; in system mode the user can neither write nor read it |
+| T-28 | address hijacking or spoofing with a new port | `port.fixed_ip` off by default, allowed ranges, port security on |
+| T-29 | a wanted volume lost by a delete | `confirm_name`, `keep_volumes`, existing volumes never deleted, stop before detach |
+| T-30 | tags used to claim ownership | reserved keys cannot be set; only managed resources can be tagged |
+| T-31 | a detach damaging data, cutting a machine off or moving an address | detach features off by default; `confirm_name`; never the system disk or last port; warnings |
+| T-32 | as a service: a user outside the team calls the server | socket group and mode; no network listener |
+| T-33 | as a service: a caller reads the credential, or obtains the identity of the service | separate user; systemd credential directory or memory only; SPIRE entry for the service user and binary |
+| T-34 | as a service: a caller makes the server read its files or keep private keys | `public_key_path` and key generation refused |
+| T-35 | as a service: who did what is unknown to the cloud | `caller_uid` in every audit line |
+| T-36 | as a service: one caller exhausts the others | `MaxConnections`; quotas and limits of the policy. The rate limit is per connection, and reconnecting resets it |
 
 :::
 
-Accepted residual risks: the SSH host key is not pinned, so the first connection is trust on first use; the agent can still spend the quota the operator granted; an operator who sets `manage_unmanaged: true` has given the agent the whole project.
+Accepted residual risks: the SSH host key is not pinned, so the first connection is trust on first use; the agent can still spend the quota the operator granted; an operator who sets `manage.unmanaged` has given the agent the whole project; with `credentials.source: file` a shell of the same user can read `clouds.yaml`; with a system configuration root can still read everything, and the user can still call every enabled feature.

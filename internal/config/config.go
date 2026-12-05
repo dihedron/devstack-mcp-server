@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -29,6 +30,8 @@ type Options struct {
 	Config string `short:"c" long:"config" description:"The path to the policy file (default: $DEVSTACK_MCP_CONFIG, ./devstack-mcp-server.yaml, ~/.config/devstack-mcp-server/config.yaml)."`
 	// Cloud overrides the cloud named in the policy file.
 	Cloud string `long:"cloud" description:"The name of the cloud in clouds.yaml (overrides the policy file)."`
+	// Service is set by "serve --service": the process is a systemd service.
+	Service bool
 }
 
 // Config is the policy file.
@@ -43,10 +46,14 @@ type Config struct {
 	Defaults Defaults `yaml:"defaults"`
 	// Images maps an image name to what is known about logging into it.
 	Images map[string]Image `yaml:"images"`
-	// Policy is what the agent may do.
+	// Features switches each feature on or off; what is absent is off.
+	Features map[string]bool `yaml:"features"`
+	// Policy holds the allow-lists and limits of what the agent may do.
 	Policy Policy `yaml:"policy"`
 	// Audit says where mutations are recorded.
 	Audit Audit `yaml:"audit"`
+	// Credentials says where the cloud's credentials come from.
+	Credentials Credentials `yaml:"credentials"`
 }
 
 // Defaults are the values used when the agent omits an argument.
@@ -67,32 +74,37 @@ type Image struct {
 	SSHUser string `yaml:"ssh_user"`
 }
 
-// Policy is what the agent may do. An allow-list that is empty allows
+// Policy holds the allow-lists and limits. An allow-list that is empty allows
 // everything; a limit of zero means no limit.
 type Policy struct {
-	AllowedFlavors    []string `yaml:"allowed_flavors"`
-	AllowedImages     []string `yaml:"allowed_images"`
-	AllowedNetworks   []string `yaml:"allowed_networks"`
-	MaxServers        int      `yaml:"max_servers"`
-	MaxVCPUs          int      `yaml:"max_vcpus"`
-	MaxRAMMB          int      `yaml:"max_ram_mb"`
-	MaxVolumeGB       int      `yaml:"max_volume_gb"`
-	NamePrefix        string   `yaml:"name_prefix"`
-	SSHSourceCIDRs    []string `yaml:"ssh_source_cidrs"`
-	AllowWorldOpenSSH bool     `yaml:"allow_world_open_ssh"`
-	AllowUserData     bool     `yaml:"allow_user_data"`
-	AllowFloatingIPs  bool     `yaml:"allow_floating_ips"`
-	ManageUnmanaged   bool     `yaml:"manage_unmanaged"`
-	AllowDelete       bool     `yaml:"allow_delete"`
-	MaxWaitSeconds    int      `yaml:"max_wait_seconds"`
+	AllowedFlavors  []string `yaml:"allowed_flavors"`
+	AllowedImages   []string `yaml:"allowed_images"`
+	AllowedNetworks []string `yaml:"allowed_networks"`
+	MaxServers      int      `yaml:"max_servers"`
+	MaxVCPUs        int      `yaml:"max_vcpus"`
+	MaxRAMMB        int      `yaml:"max_ram_mb"`
+	MaxVolumeGB     int      `yaml:"max_volume_gb"`
+	NamePrefix      string   `yaml:"name_prefix"`
+	SSHSourceCIDRs  []string `yaml:"ssh_source_cidrs"`
+	MaxWaitSeconds  int      `yaml:"max_wait_seconds"`
 	// MaxMutationsPerMinute limits the calls that change the cloud (0: no limit).
 	MaxMutationsPerMinute int `yaml:"max_mutations_per_minute"`
-	// AllowExistingPorts and AllowExistingVolumes let the agent attach ports and
-	// volumes that already exist; AllowedPorts and AllowedVolumes (names or ids)
-	// narrow which; empty means any free one of the project.
-	AllowExistingPorts   bool     `yaml:"allow_existing_ports"`
-	AllowExistingVolumes bool     `yaml:"allow_existing_volumes"`
-	AllowedPorts         []string `yaml:"allowed_ports"`
+	// AllowedPorts and AllowedVolumes (names or ids) narrow which existing ports
+	// and volumes may be attached; empty means any free one of the project.
+	AllowedPorts []string `yaml:"allowed_ports"`
+	// MaxVolumes and MaxPorts bound the volumes and ports this server created.
+	MaxVolumes int `yaml:"max_volumes"`
+	MaxPorts   int `yaml:"max_ports"`
+	// AllowedVolumeTypes are the types a new volume may have (empty: the
+	// cloud's default only); AllowedSecurityGroups those of a new port (empty:
+	// the configured one only); AllowedFixedIPRanges where a chosen address
+	// must be (empty: none may be chosen).
+	AllowedVolumeTypes    []string `yaml:"allowed_volume_types"`
+	AllowedSecurityGroups []string `yaml:"allowed_security_groups"`
+	AllowedFixedIPRanges  []string `yaml:"allowed_fixed_ip_ranges"`
+	// AllowedMountPrefixes are the guest directories under which volumes may be
+	// mounted.
+	AllowedMountPrefixes []string `yaml:"allowed_mount_prefixes"`
 	AllowedVolumes       []string `yaml:"allowed_volumes"`
 	// MaxNICsPerServer and MaxVolumesPerServer bound the ports (new and
 	// existing) and the existing volumes of one server (0: no limit, though never
@@ -111,9 +123,10 @@ type Audit struct {
 }
 
 var (
-	namePrefixPattern = regexp.MustCompile(`^([a-z][a-z0-9-]{0,20})?$`)
-	sshUserPattern    = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
-	yamlLinePattern   = regexp.MustCompile(`^(?:yaml: )?line (\d+): (.*)$`)
+	namePrefixPattern  = regexp.MustCompile(`^([a-z][a-z0-9-]{0,20})?$`)
+	sshUserPattern     = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+	mountPrefixPattern = regexp.MustCompile(`^(/[A-Za-z0-9_-]+)+$`)
+	yamlLinePattern    = regexp.MustCompile(`^(?:yaml: )?line (\d+): (.*)$`)
 )
 
 // defaultConfig is what the file's absence of a key means.
@@ -121,19 +134,22 @@ func defaultConfig() *Config {
 	return &Config{
 		Defaults: Defaults{KeyDirectory: "~/.local/share/devstack-mcp-server/keys"},
 		Policy: Policy{
-			MaxServers:     5,
-			MaxVCPUs:       8,
-			MaxRAMMB:       16384,
-			MaxVolumeGB:    200,
-			NamePrefix:     "mcp-",
-			AllowDelete:    true,
-			MaxWaitSeconds: 600,
+			MaxServers:           5,
+			MaxVolumes:           10,
+			MaxPorts:             10,
+			AllowedMountPrefixes: []string{"/data", "/mnt", "/srv"},
+			MaxVCPUs:             8,
+			MaxRAMMB:             16384,
+			MaxVolumeGB:          200,
+			NamePrefix:           "mcp-",
+			MaxWaitSeconds:       600,
 
 			MaxMutationsPerMinute: 30,
 			MaxNICsPerServer:      4,
 			MaxVolumesPerServer:   4,
 		},
-		Audit: Audit{File: "~/.local/state/devstack-mcp-server/audit.jsonl"},
+		Audit:       Audit{File: "~/.local/state/devstack-mcp-server/audit.jsonl"},
+		Credentials: defaultCredentials(),
 	}
 }
 
@@ -251,6 +267,7 @@ func (c *Config) validate(lines lineMap) []Issue {
 	if strings.TrimSpace(c.Cloud) == "" {
 		add("cloud", "cloud is required: the name of the cloud in clouds.yaml")
 	}
+	c.Credentials.validate(add)
 	checkDefault := func(path, value string, allowed []string, what string) {
 		if value != "" && len(allowed) > 0 && !contains(allowed, value) {
 			add(path, "%q is not in the allowed %s list %v", value, what, allowed)
@@ -260,6 +277,11 @@ func (c *Config) validate(lines lineMap) []Issue {
 	checkDefault("defaults.flavor", c.Defaults.Flavor, c.Policy.AllowedFlavors, "flavor")
 	checkDefault("defaults.network", c.Defaults.Network, c.Policy.AllowedNetworks, "network")
 
+	for name := range c.Features {
+		if !knownFeature(name) {
+			add("features."+name, "no such feature; the features are %s", strings.Join(FeatureNames, ", "))
+		}
+	}
 	for name, image := range c.Images {
 		if !sshUserPattern.MatchString(image.SSHUser) {
 			add("images."+name+".ssh_user", "must be a login name (lower case letters, digits, '_' and '-'), got %q", image.SSHUser)
@@ -273,9 +295,21 @@ func (c *Config) validate(lines lineMap) []Issue {
 		"policy.max_volume_gb": c.Policy.MaxVolumeGB,
 	}
 	limits["policy.max_mutations_per_minute"] = c.Policy.MaxMutationsPerMinute
+	limits["policy.max_volumes"] = c.Policy.MaxVolumes
+	limits["policy.max_ports"] = c.Policy.MaxPorts
+	for _, cidr := range c.Policy.AllowedFixedIPRanges {
+		if _, err := netip.ParsePrefix(cidr); err != nil {
+			add("policy.allowed_fixed_ip_ranges", "%q is not a CIDR prefix", cidr)
+		}
+	}
+	for _, dir := range c.Policy.AllowedMountPrefixes {
+		if !mountPrefixPattern.MatchString(dir) || path.Clean(dir) != dir {
+			add("policy.allowed_mount_prefixes", "%q must be a clean absolute directory other than /", dir)
+		}
+	}
 	limits["policy.max_nics_per_server"] = c.Policy.MaxNICsPerServer
 	limits["policy.max_volumes_per_server"] = c.Policy.MaxVolumesPerServer
-	for _, path := range []string{"policy.max_servers", "policy.max_vcpus", "policy.max_ram_mb", "policy.max_volume_gb", "policy.max_mutations_per_minute", "policy.max_nics_per_server", "policy.max_volumes_per_server"} {
+	for _, path := range []string{"policy.max_servers", "policy.max_vcpus", "policy.max_ram_mb", "policy.max_volume_gb", "policy.max_mutations_per_minute", "policy.max_nics_per_server", "policy.max_volumes_per_server", "policy.max_volumes", "policy.max_ports"} {
 		if limits[path] < 0 {
 			add(path, "must not be negative (0 means no limit)")
 		}
@@ -307,8 +341,8 @@ func (c *Config) validate(lines lineMap) []Issue {
 		switch {
 		case err != nil:
 			add("policy.ssh_source_cidrs", "%q is not a CIDR prefix", cidr)
-		case prefix.Bits() == 0 && !c.Policy.AllowWorldOpenSSH:
-			add("policy.ssh_source_cidrs", "%q opens SSH to the world: set allow_world_open_ssh to allow it", cidr)
+		case prefix.Bits() == 0 && !c.Features[FeatureSSHWorldOpen]:
+			add("policy.ssh_source_cidrs", "%q opens SSH to the world: enable the feature ssh.world_open to allow it", cidr)
 		}
 	}
 	return issues
@@ -337,6 +371,8 @@ func Load(path string) (*Config, error) {
 	cfg.CloudsFile = ExpandPath(cfg.CloudsFile)
 	cfg.Defaults.KeyDirectory = ExpandPath(cfg.Defaults.KeyDirectory)
 	cfg.Audit.File = ExpandPath(cfg.Audit.File)
+	cfg.Credentials.Vault.CAFile = ExpandPath(cfg.Credentials.Vault.CAFile)
+	cfg.Credentials.Vault.CloudCAFile = ExpandPath(cfg.Credentials.Vault.CloudCAFile)
 	for i, dir := range cfg.Policy.AllowedPublicKeyDirs {
 		cfg.Policy.AllowedPublicKeyDirs[i] = ExpandPath(dir)
 	}

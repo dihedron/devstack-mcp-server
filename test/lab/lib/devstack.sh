@@ -15,7 +15,14 @@ devstack_password() {
 devstack_stacked() { vm_ssh devstack "test -f $DEVSTACK_MARKER" 2>/dev/null; }
 
 # devstack_up: installs DevStack and runs stack.sh, unless already done.
+# no_auto_upgrades: unattended-upgrades restarts DevStack's services in the
+# middle of a test (seen as 503 from Nova).
+no_auto_upgrades() {
+	vm_ssh devstack "sudo systemctl mask --now apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service >/dev/null 2>&1 || true"
+}
+
 devstack_up() {
+	no_auto_upgrades
 	if devstack_stacked; then
 		info "DevStack is already running"
 		return
@@ -216,18 +223,43 @@ defaults:
 images:
   $cirros: { ssh_user: cirros }
   $GUEST_IMAGE: { ssh_user: ubuntu }
+features:
+  server.create: true
+  server.delete: true
+  server.start: true
+  server.stop: true
+  server.reboot: true
+  server.pause: true
+  server.unpause: true
+  server.shelve: true
+  server.unshelve: true
+  server.floating_ip: true
+  server.mounts: true
+  port.create: true
+  port.delete: true
+  port.fixed_ip: true
+  port.attach: true
+  port.detach: true
+  volume.create: true
+  volume.delete: true
+  volume.attach: true
+  volume.detach: true
+  tag.write: true
+  server.existing_ports: true
+  server.existing_volumes: true
+  keypair.create: true
+  keypair.import: true
+  keypair.delete: true
 policy:
   allowed_flavors: [$GUEST_FLAVOR]
   allowed_images: [$cirros, $GUEST_IMAGE]
-  allowed_networks: [mcp-net, mcp-net2]
+  allowed_networks: [mcp-net, mcp-net2, lab-provider]
   max_servers: 5
   max_vcpus: 8
   max_ram_mb: 8192
   max_volume_gb: 20
-  ssh_source_cidrs: ["$FLOATING_CIDR"]
-  allow_floating_ips: true
-  allow_existing_ports: true
-  allow_existing_volumes: true
+  allowed_fixed_ip_ranges: ["10.10.0.0/24", "10.30.0.0/24"]
+  ssh_source_cidrs: ["$FLOATING_CIDR", "10.30.0.0/24"]
   max_mutations_per_minute: 0
 audit:
   file: $LAB_STATE_DIR/audit/audit.jsonl

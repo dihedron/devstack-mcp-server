@@ -16,11 +16,18 @@ func (c *Client) blockStorage(ctx context.Context) (*gophercloud.ServiceClient, 
 }
 
 func toPort(p ports.Port) Port {
-	out := Port{ID: p.ID, Name: p.Name, NetworkID: p.NetworkID, MAC: p.MACAddress, Status: p.Status, DeviceID: p.DeviceID, DeviceOwner: p.DeviceOwner}
+	out := Port{ID: p.ID, Name: p.Name, NetworkID: p.NetworkID, MAC: p.MACAddress, Status: p.Status, DeviceID: p.DeviceID, DeviceOwner: p.DeviceOwner, Tags: p.Tags}
 	for _, ip := range p.FixedIPs {
 		out.FixedIPs = append(out.FixedIPs, ip.IPAddress)
 	}
 	return out
+}
+
+func toVolume(v volumes.Volume) Volume {
+	return Volume{
+		ID: v.ID, Name: v.Name, SizeGB: v.Size, Type: v.VolumeType, Status: v.Status,
+		Bootable: v.Bootable == "true", Multiattach: v.Multiattach, Attached: len(v.Attachments), Metadata: v.Metadata,
+	}
 }
 
 // Ports lists the ports of the project.
@@ -60,10 +67,7 @@ func (c *Client) Volumes(ctx context.Context) ([]Volume, error) {
 	}
 	out := make([]Volume, 0, len(listed))
 	for _, v := range listed {
-		out = append(out, Volume{
-			ID: v.ID, Name: v.Name, SizeGB: v.Size, Type: v.VolumeType, Status: v.Status,
-			Bootable: v.Bootable == "true", Multiattach: v.Multiattach, Attached: len(v.Attachments),
-		})
+		out = append(out, toVolume(v))
 	}
 	return limit(out), nil
 }

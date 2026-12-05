@@ -1,6 +1,6 @@
 # Configuration reference
 
-The policy file is strict: unknown keys, a default outside its allow-list, a `key_directory` that is not `0700` and a CIDR that is not a valid prefix are start-up errors, all reported at once with their lines. An allow-list that is empty allows everything; a limit of `0` means no limit. Paths may start with `~/`. The file has the sections `defaults`, `images`, `policy` and `audit` besides the keys `cloud`, `clouds_file` and `allow_insecure_tls`.
+The policy file is strict: unknown keys, a default outside its allow-list, a `key_directory` that is not `0700` and a CIDR that is not a valid prefix are start-up errors, all reported at once with their lines. The file is YAML; JSON is accepted. An allow-list that is empty allows everything; a limit of `0` means no limit. Paths may start with `~/`. The file has the sections `defaults`, `images`, `features`, `policy`, `audit` and `credentials` besides the keys `cloud`, `clouds_file` and `allow_insecure_tls`.
 
 ::: landscape
 
@@ -17,33 +17,85 @@ The policy file is strict: unknown keys, a default outside its allow-list, a `ke
 | `defaults.floating_ip_network` | none | the network floating IPs come from; empty means none unless asked |
 | `defaults.key_directory` | `~/.local/share/devstack-mcp-server/keys` | where generated private keys are written, mode `0700` |
 | `images.<name>.ssh_user` | none | the login name of an image |
+| `features` | all off | switches features on, see below |
 | `policy.allowed_flavors` | any | flavours the agent may use |
 | `policy.allowed_images` | any | images the agent may use |
 | `policy.allowed_networks` | any | networks the agent may use, also for existing ports |
 | `policy.max_servers` | 5 | managed machines alive at once |
 | `policy.max_vcpus` | 8 | vCPUs over the managed machines |
 | `policy.max_ram_mb` | 16384 | RAM over the managed machines |
-| `policy.max_volume_gb` | 200 | the size of a volume the server creates |
+| `policy.max_volume_gb` | 200 | all the volumes the server created, boot volumes included |
 | `policy.name_prefix` | `mcp-` | prepended to machine and key pair names |
 | `policy.ssh_source_cidrs` | none | the only CIDRs SSH may be opened to |
-| `policy.allow_world_open_ssh` | false | accepts `0.0.0.0/0` and `::/0` |
-| `policy.allow_user_data` | false | accepts cloud-init data |
-| `policy.allow_floating_ips` | false | enables the floating IP argument and tools |
-| `policy.manage_unmanaged` | false | lets the agent act on machines the server did not create |
-| `policy.allow_delete` | true | when false the delete tools are not registered |
 | `policy.max_wait_seconds` | 600 | the longest wait for the cloud |
 | `policy.max_mutations_per_minute` | 30 | rate limit on changing calls |
-| `policy.allow_existing_ports` | false | enables existing ports |
-| `policy.allow_existing_volumes` | false | enables existing volumes |
 | `policy.allowed_ports` | any free | names or ids of ports that may be attached |
 | `policy.allowed_volumes` | any free | names or ids of volumes that may be attached |
 | `policy.max_nics_per_server` | 4 | ports of one server, at most six |
-| `policy.max_volumes_per_server` | 4 | existing volumes of one server, at most six |
+| `policy.max_volumes_per_server` | 4 | data volumes of one server, at most six |
+| `policy.max_volumes` | 10 | data volumes the server created |
+| `policy.max_ports` | 10 | ports the server created |
+| `policy.allowed_volume_types` | default type only | types a new volume may have |
+| `policy.allowed_security_groups` | the configured group | security groups a new port may have |
+| `policy.allowed_fixed_ip_ranges` | none | CIDRs a chosen address must be in |
+| `policy.allowed_mount_prefixes` | `/data`, `/mnt`, `/srv` | guest directories volumes may be mounted under |
 | `policy.allowed_public_key_dirs` | none | directories, besides the key directory, public key files may be read from |
 | `audit.file` | `~/.local/state/devstack-mcp-server/audit.jsonl` | the append-only audit log |
+| `credentials.source` | `file` | `file` (`clouds.yaml`) or `vault`, the latter in the system configuration only |
+| `credentials.vault.address` | none | `https://host[:port]` of OpenBao |
+| `credentials.vault.ca_file` | none, required | the CA of OpenBao; the system roots are not used |
+| `credentials.vault.cloud_ca_file` | none | a CA of the cloud, besides the system roots |
+| `credentials.vault.spiffe_socket` | `unix:///run/spire/agent/public/api.sock` | the Workload API |
+| `credentials.vault.audience` | `openbao` | the audience of the JWT-SVID |
+| `credentials.vault.auth_mount` | `jwt` | the mount of the JWT auth method |
+| `credentials.vault.role` | none, required | the role to log in with |
+| `credentials.vault.kv_mount` | `secret` | a KV version 2 mount |
+| `credentials.vault.secret` | `devstack-mcp/{spiffe_id_path}` | the path of the secret |
 
 :::
+
+## Features
+
+`features` is a map of `<name>: <boolean>`. What it does not name is **off**, and an unknown name is a start-up error. A tool or argument of a feature that is off is not advertised, and is refused with `policy_denied` if sent anyway.
+
+| Feature | Allows |
+| :---------------------------- | :------------------------------------------------ |
+| `server.create` | `create_server` |
+| `server.delete` | `delete_server` |
+| `server.start` | `start_server` |
+| `server.stop` | `stop_server` |
+| `server.reboot` | `reboot_server` |
+| `server.pause` | `pause_server` |
+| `server.unpause` | `unpause_server` |
+| `server.shelve` | `shelve_server` |
+| `server.unshelve` | `unshelve_server` |
+| `server.floating_ip` | floating IPs, at creation and by their tools |
+| `server.user_data` | free cloud-init data from the agent |
+| `server.existing_ports` | booting on ports that already exist |
+| `server.existing_volumes` | attaching volumes that already exist |
+| `server.mounts` | mount points of data volumes |
+| `port.create` | `create_port` |
+| `port.delete` | `delete_port` |
+| `port.fixed_ip` | choosing the address of a new port |
+| `port.attach` | `attach_port` |
+| `port.detach` | `detach_port` |
+| `volume.create` | `create_volume` |
+| `volume.delete` | `delete_volume` |
+| `volume.attach` | `attach_volume` |
+| `volume.detach` | `detach_volume` |
+| `tag.write` | `tag_resource` |
+| `keypair.create` | `create_keypair` and generated keys |
+| `keypair.import` | `import_keypair` and imported keys |
+| `keypair.delete` | `delete_keypair` |
+| `manage.unmanaged` | acting on resources the server did not create |
+| `ssh.world_open` | `0.0.0.0/0` and `::/0` as SSH sources |
 
 ## clouds.yaml
 
 Only the selected cloud is parsed. Inside `auth` an unknown key is an error, so that a mistyped `usrname` cannot fall back to another way of logging in; elsewhere unknown keys are ignored as OpenStack tools do. Supported `auth_type` values are `password` (also `v3password`) and `v3applicationcredential`. A file readable by group or others is refused. No credential is printed, logged or returned: `config show` prints `********`.
+
+## Credentials from a vault
+
+With `credentials.source: vault` no `clouds.yaml` is read. At the first call to the cloud the server asks the SPIRE Workload API for a JWT-SVID, logs in to OpenBao and reads the secret. The secret holds one cloud entry as in `clouds.yaml`, with `auth_type`, `auth`, `region_name`, `interface` and `verify` only; plain `http://` and `verify: false` are always refused. `{spiffe_id_path}` is the path of the server's SPIFFE ID without the leading `/`.
+
+Credentials, SVID and OpenBao token are kept in memory only. When the cloud refuses the credentials the secret is read once more, so a rotation needs no restart. There is no fallback to a file. **Which identity may read which secret is decided by the OpenBao policy**, never by the server.

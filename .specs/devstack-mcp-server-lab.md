@@ -30,6 +30,8 @@ One DevStack all-in-one VM on the host's libvirt (`qemu:///system`), with nested
 
 **Duration:** first `up` 20 to 40 minutes; `reset` about a minute. Not an overnight run.
 
+The VM's automatic upgrades are masked: they restarted `nova-api` in the middle of a test (2026-12-05). The 0.2 scenarios are in section 10 of the main specification; the provider network is made and removed by its own test.
+
 ## 3. Acceptance scenarios
 
 | ID | Scenario | Pass when |

@@ -58,6 +58,8 @@ type Server struct {
 	Fault string
 	// ConsoleLog is what the server printed on its console.
 	ConsoleLog string
+	// UserData is what the boot request carried, still base64 encoded.
+	UserData string
 
 	// buildPolls is how many reads of a BUILD server are left before it
 	// becomes ACTIVE (or ERROR); networkID is where it will get its address.

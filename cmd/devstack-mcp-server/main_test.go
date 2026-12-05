@@ -48,6 +48,7 @@ func TestServeOverStdio(t *testing.T) {
 	policy := "cloud: test\nallow_insecure_tls: true\nclouds_file: " + cloudsPath + "\n" +
 		"defaults:\n  image: ubuntu-24.04\n  flavor: m1.small\n  network: private\n  security_group: mcp-ssh\n  key_directory: " + filepath.Join(dir, "keys") + "\n" +
 		"images:\n  ubuntu-24.04: {ssh_user: ubuntu}\n" +
+		"features:\n  server.create: true\n  server.delete: true\n  keypair.create: true\n  keypair.delete: true\n" +
 		"policy:\n  ssh_source_cidrs: [\"10.0.0.0/8\"]\n" +
 		"audit:\n  file: " + auditPath + "\n"
 	if err := os.WriteFile(configPath, []byte(policy), 0o600); err != nil {

@@ -6,6 +6,7 @@ package policy
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -48,18 +49,13 @@ const (
 // Limits on what the agent supplies.
 const (
 	// MaxUserData is the largest user data, in bytes.
-	MaxUserData = 16 * 1024
-	// MaxMetadataPairs is the most metadata pairs the agent may set.
-	MaxMetadataPairs = 10
-	maxMetadataKey   = 64
-	maxMetadataValue = 255
-	maxServerName    = 63
-	maxKeypairName   = 64
+	MaxUserData    = 16 * 1024
+	maxServerName  = 63
+	maxKeypairName = 64
 )
 
 var (
 	serverNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,50}$`)
-	metadataKey       = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
 
 // Error is a decision against the agent. Its message names the rule and says
@@ -88,14 +84,15 @@ func invalid(rule, format string, args ...any) error {
 // Policy is the operator's policy, ready to decide.
 type Policy struct {
 	cfg         config.Policy
+	features    map[string]bool
 	sshPrefixes []netip.Prefix
 }
 
-// New prepares a policy. It refuses what the configuration would have refused
+// New prepares a policy from the limits and the feature map. It refuses what the configuration would have refused
 // (an invalid prefix, a world-open prefix without the switch), so that a
 // Policy built by hand cannot be laxer than one read from a file.
-func New(cfg config.Policy) (*Policy, error) {
-	p := &Policy{cfg: cfg}
+func New(cfg config.Policy, features map[string]bool) (*Policy, error) {
+	p := &Policy{cfg: cfg, features: maps.Clone(features)}
 	p.cfg.AllowedFlavors = slices.Clone(cfg.AllowedFlavors)
 	p.cfg.AllowedImages = slices.Clone(cfg.AllowedImages)
 	p.cfg.AllowedNetworks = slices.Clone(cfg.AllowedNetworks)
@@ -105,12 +102,25 @@ func New(cfg config.Policy) (*Policy, error) {
 			return nil, fmt.Errorf("ssh_source_cidrs: %q is not a CIDR prefix", text)
 		}
 		prefix = prefix.Masked()
-		if prefix.Bits() == 0 && !cfg.AllowWorldOpenSSH {
-			return nil, fmt.Errorf("ssh_source_cidrs: %q opens SSH to the world: allow_world_open_ssh is not set", text)
+		if prefix.Bits() == 0 && !p.Enabled(config.FeatureSSHWorldOpen) {
+			return nil, fmt.Errorf("ssh_source_cidrs: %q opens SSH to the world: the feature ssh.world_open is off", text)
 		}
 		p.sshPrefixes = append(p.sshPrefixes, prefix)
 	}
 	return p, nil
+}
+
+// ---- features ---------------------------------------------------------------
+
+// Enabled reports whether the operator switched a feature on.
+func (p *Policy) Enabled(feature string) bool { return p.features[feature] }
+
+// Require refuses what needs a feature that is off.
+func (p *Policy) Require(feature string) error {
+	if p.Enabled(feature) {
+		return nil
+	}
+	return denied("features."+feature, "the feature %s is not enabled", feature)
 }
 
 // ---- allow-lists ------------------------------------------------------------
@@ -151,6 +161,8 @@ func (p *Policy) Network(name string) error {
 // Usage is what the managed servers already use.
 type Usage struct {
 	Servers, VCPUs, RAMMB, VolumeGB int
+	// Volumes and Ports count those this server created.
+	Volumes, Ports int
 }
 
 // Request is what one new server would add (besides itself).
@@ -258,8 +270,8 @@ func (p *Policy) SSHSource(text string) (netip.Prefix, error) {
 		return netip.Prefix{}, invalid("ssh_source_cidr", "%q is not a CIDR prefix such as 10.0.0.0/24", truncate(text))
 	}
 	prefix = prefix.Masked()
-	if prefix.Bits() == 0 && !p.cfg.AllowWorldOpenSSH {
-		return netip.Prefix{}, denied("allow_world_open_ssh", "SSH cannot be opened to the whole internet")
+	if prefix.Bits() == 0 && !p.Enabled(config.FeatureSSHWorldOpen) {
+		return netip.Prefix{}, denied("features."+config.FeatureSSHWorldOpen, "SSH cannot be opened to the whole internet")
 	}
 	if len(p.sshPrefixes) == 0 {
 		return netip.Prefix{}, denied("ssh_source_cidrs", "no source is configured for SSH rules")
@@ -280,19 +292,11 @@ func joinPrefixes(prefixes []netip.Prefix) string {
 	return strings.Join(parts, ", ")
 }
 
-// FloatingIP refuses floating IPs unless the operator allows them.
-func (p *Policy) FloatingIP() error {
-	if !p.cfg.AllowFloatingIPs {
-		return denied("allow_floating_ips", "floating IPs are not allowed")
-	}
-	return nil
-}
-
 // UserData refuses user data unless the operator allows it: it is code that
 // runs as root on the VM. It must not be empty and has a size limit.
 func (p *Policy) UserData(data string) error {
-	if !p.cfg.AllowUserData {
-		return denied("allow_user_data", "user data (cloud-init) is not allowed")
+	if err := p.Require(config.FeatureServerUserData); err != nil {
+		return err
 	}
 	if data == "" {
 		return invalid("user_data", "user data is empty")
@@ -303,35 +307,13 @@ func (p *Policy) UserData(data string) error {
 	return nil
 }
 
-// Metadata validates the metadata the agent sets on a server: a few pairs, none
-// of the keys the server reserves for itself.
-func (p *Policy) Metadata(pairs map[string]string) error {
-	if len(pairs) > MaxMetadataPairs {
-		return invalid("metadata", "at most %d metadata pairs", MaxMetadataPairs)
-	}
-	for key, value := range pairs {
-		switch {
-		case key == ManagedByKey || strings.HasPrefix(key, ReservedMetadataPrefix):
-			return invalid("metadata", "the key %q is reserved (%q and keys starting with %q)", truncate(key), ManagedByKey, ReservedMetadataPrefix)
-		case len(key) > maxMetadataKey || !metadataKey.MatchString(key):
-			return invalid("metadata", "a metadata key has 1 to %d letters, digits, '.', '_' or '-'", maxMetadataKey)
-		case len(value) > maxMetadataValue || strings.IndexFunc(value, unicode.IsControl) >= 0:
-			return invalid("metadata", "a metadata value has at most %d characters and no control characters", maxMetadataValue)
-		}
-	}
-	return nil
-}
-
-// DeleteEnabled reports whether the delete tools are offered at all.
-func (p *Policy) DeleteEnabled() bool { return p.cfg.AllowDelete }
-
 // Managed refuses to act on a resource this server did not create, unless the
 // operator allows it.
 func (p *Policy) Managed(managed bool) error {
-	if managed || p.cfg.ManageUnmanaged {
+	if managed || p.Enabled(config.FeatureManageUnmanaged) {
 		return nil
 	}
-	return &Error{Code: CodeNotManaged, Rule: "manage_unmanaged", Message: "this resource was not created by this server, and the policy does not allow acting on it"}
+	return &Error{Code: CodeNotManaged, Rule: "features." + config.FeatureManageUnmanaged, Message: "this resource was not created by this server, and the policy does not allow acting on it"}
 }
 
 // AllowedPublicKeyDirs are the directories a public key file may be read from.
@@ -371,22 +353,6 @@ func (p *Policy) Confirm(confirmation string, names ...string) error {
 // maxAttached is the most existing ports or volumes of one server: the server
 // records their ids in a metadata value, which Nova limits to 255 characters.
 const maxAttached = 6
-
-// ExistingPorts refuses attaching existing ports unless the operator allows it.
-func (p *Policy) ExistingPorts() error {
-	if !p.cfg.AllowExistingPorts {
-		return denied("allow_existing_ports", "attaching existing ports is not allowed")
-	}
-	return nil
-}
-
-// ExistingVolumes refuses attaching existing volumes unless the operator allows it.
-func (p *Policy) ExistingVolumes() error {
-	if !p.cfg.AllowExistingVolumes {
-		return denied("allow_existing_volumes", "attaching existing volumes is not allowed")
-	}
-	return nil
-}
 
 // AllowsPort reports whether a port, by id or name, may be attached.
 func (p *Policy) AllowsPort(id, name string) bool {

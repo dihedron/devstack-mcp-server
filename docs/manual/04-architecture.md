@@ -8,7 +8,9 @@
 | :----------------------- | :------------------------------------------- |
 | `cmd/devstack-mcp-server` | the entry point, logging set-up and the go-flags root command |
 | `internal/command` | one package per command: `serve`, `version`, `config`, `cloud` |
-| `internal/config` | strict parsing of both files, permission checks, masking of secrets |
+| `internal/config` | strict parsing of both files, permission checks, masking of secrets, the system configuration |
+| `internal/credentials` | the cloud entry from OpenBao with a SPIFFE identity |
+| `internal/cloudinit` | the cloud-init data that mounts volumes |
 | `internal/policy` | allow-lists, limits and ownership rules, as pure functions with no I/O |
 | `internal/devstack` | the client over gophercloud and the errors with stable codes |
 | `internal/keys` | generation, parsing and validation of public keys, writing of key files |
@@ -23,15 +25,15 @@ The tools depend on the client, never on gophercloud. Policy is evaluated before
 
 ![The order of `create_server` and what undoes it](create-server.pdf){ width=100% }
 
-Everything is validated against the policy and the quotas before the first change: flavour, image and network allow-lists, the counts and sizes against the managed usage and the cloud's own limits, the name, the CIDR of the SSH rule, cloud-init data, and every existing port and volume. Then the key pair, the security group with its TCP/22 rules, the machine and the floating IP are created, in that order.
+Everything is validated against the policy and the quotas before the first change: flavour, image and network allow-lists, the counts and sizes against the managed usage and the cloud's own limits, the name, the CIDR of the SSH rule, cloud-init data, mount points, and every existing port and volume. Then the key pair, the security group with its TCP/22 rules, the port, the new volumes, the machine and the floating IP are created, in that order. The server creates the port itself because Nova deletes the ports it creates, and never those it is given: only so can a port be kept.
 
-If a step fails, what **this call** created is removed and the error names it. Rollback runs on a context of its own, so a cancelled call still cleans up, and anything that could not be undone is named in the error ("remove by hand"). Pre-existing ports and volumes are released, never deleted. A machine that reaches `ERROR` rolls everything back and the error carries the cloud's fault text, labelled untrusted. A wait that runs out keeps the machine.
+If a step fails, what **this call** created is removed and the error names it. Rollback runs on a context of its own, so a cancelled call still cleans up, and anything that could not be undone is named in the error ("remove by hand"). The machine is gone before its ports and volumes are removed. Pre-existing ports and volumes are released, never deleted. A machine that reaches `ERROR` rolls everything back and the error carries the cloud's fault text, labelled untrusted. A wait that runs out keeps the machine.
 
 A second call with the same name returns the existing machine with `already_existed: true` when image, flavour, network, key and the sets of ports and volumes are the same, and fails with `conflict` when they differ.
 
 ## Ownership
 
-A machine is managed when its metadata says `managed-by=devstack-mcp-server` **and** its name carries the policy's prefix. Key pairs are recognised by the prefix, floating IPs by a tag in their description naming the server. Mutating tools act on managed resources only, unless the operator sets `manage_unmanaged: true`. Existing ports and volumes are recorded in the reserved metadata keys `mcp-ports` and `mcp-volumes` (at most six identifiers, sorted), which is how a later `delete_server` knows what to release rather than delete.
+A machine is managed when its metadata says `managed-by=devstack-mcp-server` **and** its name carries the policy's prefix. Ports carry the same mark as a tag, volumes as metadata. Key pairs are recognised by the prefix, floating IPs by a tag in their description naming the server. A port or volume made for one machine also carries `mcp-owner=<machine>`; the mark is on the resource, so that a delete interrupted after the machine had gone can be finished. It is removed from what is kept or detached before anything is deleted. Mutating tools act on managed resources only, unless the operator sets `manage.unmanaged`. Existing ports and volumes are recorded in the reserved metadata keys `mcp-ports` and `mcp-volumes` (at most six identifiers, sorted), which is how a later `delete_server` knows what to release rather than delete. Mount points are recorded in `mcp-mount-N`.
 
 ## Concurrency and limits
 
@@ -43,7 +45,10 @@ Mutating calls for the same resource are serialised by a keyed mutex (server, ke
 | :------------- | :---------------------- | :--------------------------------------- |
 | Transport | stdio only | the host starts the process, so there is no listener to defend |
 | Generated private keys | a `0600` file, only path and fingerprint returned | a key in a result lands in transcripts and logs |
-| Cloud-init data | refused unless `allow_user_data` | it is code run as root, injected by a model |
+| Cloud-init data | refused unless `server.user_data` | it is code run as root, injected by a model |
 | Ownership | a mark on every created resource | an injected agent cannot delete other machines |
 | Existing ports and volumes | opt-in, allow-listed, attach and release only | they are not the agent's |
+| Delete | ports and volumes made for a machine go with it unless kept | no leftovers by accident |
+| Mount points | the server writes the cloud-init from validated fields | the model never writes code that runs as root |
+| Shared machine | system configuration and a set-group-ID binary | the agent's shell runs as the same user |
 | Tests | the real client against a fake cloud over HTTP | no mock can drift from what gophercloud sends |

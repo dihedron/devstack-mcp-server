@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- a DevStack or OpenStack cloud with the identity (Keystone), compute (Nova), network (Neutron) and image (Glance) services, and the block storage service (Cinder) if existing volumes are to be attached;
+- a DevStack or OpenStack cloud with the identity (Keystone), compute (Nova), network (Neutron) and image (Glance) services, and the block storage service (Cinder) if volumes are to be used;
 - an MCP client that starts a server over stdio, such as Claude Code or Claude Desktop;
 - Go 1.27 or later, to build from source.
 
@@ -57,7 +57,11 @@ policy:
   allowed_images: [ubuntu-24.04]
   allowed_networks: [private]
   ssh_source_cidrs: ["10.0.0.0/8"]
-  allow_floating_ips: true
+features:
+  server.create: true
+  server.delete: true
+  server.floating_ip: true
+  keypair.create: true
 ```
 
 Everything that is not written takes the default of the configuration reference. The key directory, where generated private keys are kept, must be mode `0700`: create it before the first start.
@@ -69,6 +73,44 @@ devstack-mcp-server cloud check
 ```
 
 `config check` validates both files without the network and reports every problem at once with its line; `cloud check` authenticates, probes compute, network and image with one read each, prints the quota and changes nothing.
+
+## A machine shared with the agent
+
+The server runs as the user who starts it, and so does any shell the agent has: whatever the server can read from the user's files, the agent can read too. To keep the configuration and the credentials from it, create the **system configuration** `/etc/devstack-mcp-server/config.yaml`.
+
+```bash
+sudo install -o root -g devstack-mcp -m 0640 config.yaml /etc/devstack-mcp-server/config.yaml
+```
+
+When that file exists:
+
+- it is the only configuration: `--config`, `--cloud` and `$DEVSTACK_MCP_CONFIG` are refused;
+- it and its directories must belong to root and not be writable by group or others; its paths must be absolute or start with `~/`;
+- the server drops its caller's environment (no `.env`, proxy variables, `SPIFFE_ENDPOINT_SOCKET` or log file; only the log level stays), takes the home directory from the user database in `/etc/passwd`, and forbids core dumps;
+- `config show` is for root only.
+
+The packages create the group `devstack-mcp` and install the binary `root:devstack-mcp`, mode `2755`: the server can read the file, its caller cannot. A binary built or copied by hand has no such protection.
+
+With `credentials.source: vault` (see the configuration reference) register one SPIRE entry per user, with the selectors `unix:uid`, `unix:gid` of `devstack-mcp` and `unix:path` of the binary (the agent needs `discover_workload_path`), and give each identity an OpenBao role and a policy that reads its own secret only. A shell, `curl` or a copy of the binary then gets no identity. This set-up has not yet been tried against a real SPIRE and OpenBao: check on your machine that another program gets no identity before relying on it.
+
+## Running as a service
+
+The server can instead run as its own user, `devstack-mcp`, under systemd. Users of the machine connect to it through a Unix socket and never have access to the cloud credential. All of them act as one team on one project: the cloud cannot tell them apart, and the server does not separate them from each other. The audit log records the uid of each caller. Nothing listens on the network.
+
+A machine has one system configuration, so use either this or the arrangement above, not both.
+
+1. Write `/etc/devstack-mcp-server/config.yaml`, owned `root:devstack-mcp`, mode `0640`. Paths must be absolute or start with `~/`; the home of `devstack-mcp` is `/var/lib/devstack-mcp-server`.
+2. Give the service its credential, in one of two ways.
+   - **A file.** Keep `clouds.yaml` in `/etc/devstack-mcp-server/`, owned `root:root`, mode `0600`. Set `clouds_file: $CREDENTIALS_DIRECTORY/clouds.yaml` in the configuration. Run `systemctl edit devstack-mcp@.service` and add `LoadCredential=clouds.yaml:/etc/devstack-mcp-server/clouds.yaml` under `[Service]`.
+   - **A vault.** Set `credentials.source: vault` (see the configuration reference). The SPIRE registration entry selects `unix:uid` of `devstack-mcp` and `unix:path` of `/usr/bin/devstack-mcp-server`.
+3. Add each user to the callers: `usermod -aG devstack-mcp-users USER`. Do not add users to `devstack-mcp`. The user must log in again.
+4. Run `systemctl enable --now devstack-mcp.socket`.
+
+In the MCP client, the command is `devstack-mcp-server` and the arguments are `["connect"]`.
+
+Because the server is another user than its caller, it does not generate key pairs (`create_keypair` and `key.generate`: the private key would be unreadable to you) and does not read `public_key_path`. Use an existing key pair, or import the text of your public key.
+
+`config check` and `cloud check` cannot read `$CREDENTIALS_DIRECTORY`, which exists only for the service. After a failed connection, read `journalctl -u 'devstack-mcp@*'`.
 
 ## Registering the server with a client
 
@@ -85,4 +127,4 @@ Claude Code, in the project's `.mcp.json`:
 }
 ```
 
-Claude Desktop, in `claude_desktop_config.json`, takes the same `mcpServers` entry. The client starts the process and owns the pipe: nothing listens on the network.
+Claude Desktop, in `claude_desktop_config.json`, takes the same `mcpServers` entry. The client starts the process and owns the pipe: nothing listens on the network. With a system configuration the arguments are `serve` alone.

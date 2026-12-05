@@ -1,0 +1,26 @@
+# One instance per connection, started by devstack-mcp.socket. For credentials
+# in a file, add a drop-in (systemctl edit devstack-mcp@.service):
+#   [Service]
+#   LoadCredential=clouds.yaml:/etc/devstack-mcp-server/clouds.yaml
+[Unit]
+Description=DevStack MCP server (connection %i)
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/devstack-mcp-server serve --service
+User=devstack-mcp
+Group=devstack-mcp
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+StateDirectory=devstack-mcp-server
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+LimitCORE=0
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

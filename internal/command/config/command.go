@@ -2,6 +2,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -30,6 +31,11 @@ func (cmd *Check) Execute(args []string) error {
 		return fmt.Errorf("configuration check failed: %w", err)
 	}
 	out := writer(cmd.out)
+	if resolved.Config.Credentials.Source == config.SourceVault {
+		v := resolved.Config.Credentials.Vault
+		_, _ = fmt.Fprintf(out, "policy file : %s: ok\ncredentials : vault %s, role %s, secret %s/%s\n", resolved.ConfigPath, v.Address, v.Role, v.KVMount, v.Secret)
+		return nil
+	}
 	cloud := resolved.Cloud
 	authType := cloud.AuthType
 	if authType == "" {
@@ -50,6 +56,11 @@ type Show struct {
 
 // Execute is the real implementation of the Show command.
 func (cmd *Show) Execute(args []string) error {
+	// the set-group-ID binary can read the system configuration; its caller,
+	// and the caller's agent, must not see it through this command
+	if config.SystemMode() && os.Getuid() != 0 {
+		return errors.New("config show is for root only when there is a system configuration")
+	}
 	resolved, err := config.Resolve(cmd.Options)
 	if err != nil {
 		return fmt.Errorf("reading the configuration: %w", err)

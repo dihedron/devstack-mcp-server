@@ -22,20 +22,26 @@ func base() config.Policy {
 		MaxVolumeGB:           200,
 		NamePrefix:            "mcp-",
 		SSHSourceCIDRs:        []string{"10.0.0.0/8", "192.168.1.0/24"},
-		AllowFloatingIPs:      true,
-		AllowDelete:           true,
 		MaxWaitSeconds:        600,
 		MaxMutationsPerMinute: 30,
 	}
 }
 
-func mustNew(t *testing.T, cfg config.Policy) *Policy {
+func mustNew(t *testing.T, cfg config.Policy, on ...string) *Policy {
 	t.Helper()
-	p, err := New(cfg)
+	p, err := New(cfg, features(on...))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return p
+}
+
+func features(on ...string) map[string]bool {
+	m := map[string]bool{}
+	for _, f := range on {
+		m[f] = true
+	}
+	return m
 }
 
 func codeOf(err error) Code {
@@ -217,11 +223,10 @@ func TestWorldOpenSSH(t *testing.T) {
 	cfg := base()
 	cfg.SSHSourceCIDRs = []string{"0.0.0.0/0"}
 	// New refuses what config would have refused
-	if _, err := New(cfg); err == nil {
+	if _, err := New(cfg, nil); err == nil {
 		t.Error("a world-open prefix without the flag must be refused")
 	}
-	cfg.AllowWorldOpenSSH = true
-	p := mustNew(t, cfg)
+	p := mustNew(t, cfg, config.FeatureSSHWorldOpen)
 	if _, err := p.SSHSource("0.0.0.0/0"); err != nil {
 		t.Errorf("allowed with the flag: %v", err)
 	}
@@ -231,18 +236,20 @@ func TestWorldOpenSSH(t *testing.T) {
 }
 
 func TestSwitches(t *testing.T) {
-	cfg := base()
-	cfg.AllowFloatingIPs, cfg.AllowUserData, cfg.AllowDelete, cfg.ManageUnmanaged = false, false, false, false
-	p := mustNew(t, cfg)
-	if codeOf(p.FloatingIP()) != CodeDenied || codeOf(p.UserData("#!/bin/sh")) != CodeDenied || p.DeleteEnabled() {
-		t.Error("switches off must deny")
+	p := mustNew(t, base())
+	for _, f := range config.FeatureNames {
+		if p.Enabled(f) || codeOf(p.Require(f)) != CodeDenied || ruleOf(p.Require(f)) != "features."+f {
+			t.Errorf("%s must be off by default, and the refusal must name it", f)
+		}
+	}
+	if codeOf(p.UserData("#!/bin/sh")) != CodeDenied {
+		t.Error("user data off must deny")
 	}
 	if codeOf(p.Managed(false)) != CodeNotManaged || p.Managed(true) != nil {
 		t.Error("unmanaged resources are refused")
 	}
-	cfg.AllowFloatingIPs, cfg.AllowUserData, cfg.AllowDelete, cfg.ManageUnmanaged = true, true, true, true
-	p = mustNew(t, cfg)
-	if p.FloatingIP() != nil || p.UserData("#!/bin/sh") != nil || !p.DeleteEnabled() || p.Managed(false) != nil {
+	p = mustNew(t, base(), config.FeatureServerUserData, config.FeatureManageUnmanaged)
+	if p.UserData("#!/bin/sh") != nil || p.Managed(false) != nil || p.Require(config.FeatureServerUserData) != nil {
 		t.Error("switches on must allow")
 	}
 	if codeOf(p.UserData(strings.Repeat("x", MaxUserData+1))) != CodeInvalid {
@@ -258,7 +265,7 @@ func TestSwitches(t *testing.T) {
 
 func TestMetadata(t *testing.T) {
 	p := mustNew(t, base())
-	if err := p.Metadata(map[string]string{"owner": "alice", "purpose": "build"}); err != nil {
+	if err := p.Tags(map[string]string{"owner": "alice", "purpose": "build"}); err != nil {
 		t.Fatal(err)
 	}
 	bad := map[string]map[string]string{
@@ -271,7 +278,7 @@ func TestMetadata(t *testing.T) {
 		"key too long":     {strings.Repeat("k", 65): "v"},
 	}
 	for name, m := range bad {
-		if codeOf(p.Metadata(m)) != CodeInvalid {
+		if codeOf(p.Tags(m)) != CodeInvalid {
 			t.Errorf("%s must be invalid", name)
 		}
 	}
@@ -279,7 +286,7 @@ func TestMetadata(t *testing.T) {
 	for i := range 11 {
 		many[fmt.Sprintf("k%d", i)] = "v"
 	}
-	if codeOf(p.Metadata(many)) != CodeInvalid {
+	if codeOf(p.Tags(many)) != CodeInvalid {
 		t.Error("more than 10 pairs must be invalid")
 	}
 }
@@ -333,7 +340,7 @@ func FuzzValidateName(f *testing.F) {
 	for _, s := range []string{"build-1", "", "../..", "a\x00b", "ünï", strings.Repeat("a", 100), "mcp-x"} {
 		f.Add(s)
 	}
-	p, err := New(base())
+	p, err := New(base(), nil)
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -355,7 +362,7 @@ func FuzzParseCIDRPolicy(f *testing.F) {
 	for _, s := range []string{"10.0.0.0/8", "0.0.0.0/0", "::/0", "10.0.0.0/33", "", "::ffff:10.0.0.0/104", "10.0.0.1/8\n", "a/b"} {
 		f.Add(s)
 	}
-	p, err := New(base())
+	p, err := New(base(), nil)
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -381,7 +388,7 @@ func FuzzParseCIDRPolicy(f *testing.F) {
 }
 
 func BenchmarkCapacityAndNames(b *testing.B) {
-	p, err := New(base())
+	p, err := New(base(), nil)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -401,7 +408,7 @@ func BenchmarkCapacityAndNames(b *testing.B) {
 }
 
 func TestSSHSourcesAndConfirm(t *testing.T) {
-	p, err := New(base())
+	p, err := New(base(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,30 +431,14 @@ func TestSSHSourcesAndConfirm(t *testing.T) {
 	}
 }
 
-func TestExistingResourcesAreOptIn(t *testing.T) {
-	p, _ := New(base())
-	for _, err := range []error{p.ExistingPorts(), p.ExistingVolumes()} {
-		var perr *Error
-		if !errors.As(err, &perr) || perr.Code != CodeDenied || !strings.HasPrefix(perr.Rule, "allow_existing_") {
-			t.Errorf("off by default: %v", err)
-		}
-	}
-	cfg := base()
-	cfg.AllowExistingPorts, cfg.AllowExistingVolumes = true, true
-	p, _ = New(cfg)
-	if p.ExistingPorts() != nil || p.ExistingVolumes() != nil {
-		t.Error("the operator allowed them")
-	}
-}
-
 func TestAllowedPortsAndVolumes(t *testing.T) {
 	cfg := base()
-	p, _ := New(cfg)
+	p, _ := New(cfg, nil)
 	if !p.AllowsPort("p-1", "any") || !p.AllowsVolume("v-1", "any") {
 		t.Error("an empty list allows any")
 	}
 	cfg.AllowedPorts, cfg.AllowedVolumes = []string{"p-1", "reserved-port"}, []string{"v-1", "scratch"}
-	p, _ = New(cfg)
+	p, _ = New(cfg, nil)
 	for _, tc := range []struct {
 		id, name  string
 		port, vol bool
@@ -464,7 +455,7 @@ func TestAllowedPortsAndVolumes(t *testing.T) {
 func TestAttachmentLimits(t *testing.T) {
 	cfg := base()
 	cfg.MaxNICsPerServer, cfg.MaxVolumesPerServer = 2, 3
-	p, _ := New(cfg)
+	p, _ := New(cfg, nil)
 	if err := p.Attachments(2, 3); err != nil {
 		t.Errorf("at the limit: %v", err)
 	}
@@ -479,14 +470,14 @@ func TestAttachmentLimits(t *testing.T) {
 	}
 	// no configured limit is still bounded by what the metadata can record
 	cfg.MaxNICsPerServer, cfg.MaxVolumesPerServer = 0, 0
-	p, _ = New(cfg)
+	p, _ = New(cfg, nil)
 	if p.Attachments(6, 6) != nil || p.Attachments(7, 0) == nil || p.Attachments(0, 7) == nil {
 		t.Error("the hard cap is 6")
 	}
 }
 
 func TestResourceRef(t *testing.T) {
-	p, _ := New(base())
+	p, _ := New(base(), nil)
 	for _, good := range []string{"11111111-1111-1111-1111-111111111111", "data volume", "db_1.backup", " padded "} {
 		if _, err := p.ResourceRef("volume", good); err != nil {
 			t.Errorf("%q: %v", good, err)
@@ -503,7 +494,7 @@ func FuzzResourceRef(f *testing.F) {
 	for _, seed := range []string{"", "x", "11111111-1111-1111-1111-111111111111", "a b", "../x", "a\nb", "\xff", strings.Repeat("a", 200)} {
 		f.Add(seed)
 	}
-	p, _ := New(base())
+	p, _ := New(base(), nil)
 	f.Fuzz(func(t *testing.T, ref string) {
 		got, err := p.ResourceRef("port", ref)
 		if err != nil {

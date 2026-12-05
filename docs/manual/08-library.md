@@ -16,7 +16,7 @@ The tests run the real client and the real MCP session against it, so that what 
 | `make lint` | golangci-lint |
 | `make vuln` | govulncheck on the module and the binary |
 | `make secrets` | gitleaks and trufflehog |
-| `make fuzz` | the fuzz targets: key parsing, resource references, names, untrusted text and the configuration |
+| `make fuzz` | the fuzz targets: key parsing, resource references, names, untrusted text, the configuration, tags, mount points, the vault secret and the SPIFFE path |
 
 ## Building this Manual
 

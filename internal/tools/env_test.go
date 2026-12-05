@@ -44,9 +44,14 @@ func baseConfig(keyDir string) *config.Config {
 		Cloud:    "test",
 		Defaults: config.Defaults{KeyDirectory: keyDir, Image: "ubuntu-24.04", Flavor: "m1.small", Network: "private", SecurityGroup: "mcp-ssh", FloatingIPNetwork: "public"},
 		Images:   map[string]config.Image{"ubuntu-24.04": {SSHUser: "ubuntu"}},
+		Features: map[string]bool{
+			config.FeatureServerCreate: true, config.FeatureServerDelete: true, config.FeatureServerStart: true,
+			config.FeatureServerStop: true, config.FeatureServerReboot: true, config.FeatureServerFloatingIP: true,
+			config.FeatureKeypairCreate: true, config.FeatureKeypairImport: true, config.FeatureKeypairDelete: true,
+		},
 		Policy: config.Policy{
 			MaxServers: 5, MaxVCPUs: 8, MaxRAMMB: 16384, MaxVolumeGB: 200, NamePrefix: "mcp-",
-			SSHSourceCIDRs: []string{"10.0.0.0/8"}, AllowFloatingIPs: true, AllowDelete: true, MaxWaitSeconds: 600,
+			SSHSourceCIDRs: []string{"10.0.0.0/8"}, MaxWaitSeconds: 600,
 		},
 	}
 }
@@ -54,6 +59,13 @@ func baseConfig(keyDir string) *config.Config {
 // newEnv builds the environment; mutate adjusts the configuration before the
 // tools are registered.
 func newEnv(t *testing.T, mutate func(*config.Config)) *env {
+	t.Helper()
+	return newServiceEnv(t, mutate, nil)
+}
+
+// newServiceEnv is newEnv with the server running as a service when callerUID
+// is not nil.
+func newServiceEnv(t *testing.T, mutate func(*config.Config), callerUID *uint32) *env {
 	t.Helper()
 	fake := fakecloud.New(t)
 	seed(fake)
@@ -71,7 +83,7 @@ func newEnv(t *testing.T, mutate func(*config.Config)) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pol, err := policy.New(cfg.Policy)
+	pol, err := policy.New(cfg.Policy, cfg.Features)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +98,7 @@ func newEnv(t *testing.T, mutate func(*config.Config)) *env {
 	}
 	t.Cleanup(func() { _ = log.Close() })
 	srv := server.NewMCPServer("test", "0")
-	if err := Register(srv, Deps{Client: cl, Policy: pol, Config: cfg, Cloud: "test", Keys: store, Audit: log, PollInterval: 5 * time.Millisecond}); err != nil {
+	if err := Register(srv, Deps{Client: cl, Policy: pol, Config: cfg, Cloud: "test", Keys: store, Audit: log, PollInterval: 5 * time.Millisecond, CallerUID: callerUID}); err != nil {
 		t.Fatal(err)
 	}
 	session, err := client.NewInProcessClient(srv)

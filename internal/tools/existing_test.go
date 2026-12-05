@@ -15,7 +15,7 @@ import (
 
 // existingOn lets the agent attach existing ports and volumes.
 func existingOn(c *config.Config) {
-	c.Policy.AllowExistingPorts, c.Policy.AllowExistingVolumes = true, true
+	c.Features[config.FeatureServerExistingPorts], c.Features[config.FeatureServerExistingVolumes] = true, true
 }
 
 // seedExisting puts ports and volumes in the cloud: free ones, and ones that
@@ -62,6 +62,15 @@ func volumeState(e *env, id string) (fakecloud.Volume, bool) {
 	return fakecloud.Volume{}, false
 }
 
+// vols is the volumes argument that names existing volumes.
+func vols(refs ...string) []any {
+	out := []any{}
+	for _, ref := range refs {
+		out = append(out, map[string]any{"volume": ref})
+	}
+	return out
+}
+
 func entries(res result, key string) []map[string]any {
 	list, _ := res.JSON[key].([]any)
 	var out []map[string]any
@@ -99,7 +108,7 @@ func TestCreateServerOnExistingPortsAndVolumes(t *testing.T) {
 	})
 	t.Run("an existing volume only, by name", func(t *testing.T) {
 		e := newExistingEnv(t, nil)
-		res := e.ok("create_server", map[string]any{"name": "ondisk", "key": existingKey(), "volumes": []any{"data-1"}})
+		res := e.ok("create_server", map[string]any{"name": "ondisk", "key": existingKey(), "volumes": vols("data-1")})
 		volumes := entries(res, "volumes")
 		if len(volumes) != 1 || volumes[0]["id"] != "vol-data" || volumes[0]["existing"] != true || volumes[0]["device"] != "/dev/vdb" || volumes[0]["size_gb"] != float64(10) {
 			t.Fatalf("got %s", res.Text)
@@ -115,7 +124,7 @@ func TestCreateServerOnExistingPortsAndVolumes(t *testing.T) {
 		e := newExistingEnv(t, nil)
 		res := e.ok("create_server", map[string]any{
 			"name": "both", "key": generateKey("both-key"), "ports": []any{"reserved-2"}, "network": "private",
-			"volumes": []any{"vol-data", "vol-data2"}, "volume_gb": 15, "floating_ip": true,
+			"volumes": vols("vol-data", "vol-data2"), "volume_gb": 15, "floating_ip": true,
 		})
 		ports := entries(res, "ports")
 		if len(ports) != 2 {
@@ -155,7 +164,7 @@ func TestCreateServerOnExistingPortsAndVolumes(t *testing.T) {
 // A repeat of the call is the same server; another set of resources is not.
 func TestExistingResourcesAreIdempotentByName(t *testing.T) {
 	e := newExistingEnv(t, nil)
-	args := map[string]any{"name": "again", "key": existingKey(), "ports": []any{"pt-free-1"}, "volumes": []any{"vol-data"}}
+	args := map[string]any{"name": "again", "key": existingKey(), "ports": []any{"pt-free-1"}, "volumes": vols("vol-data")}
 	first := e.ok("create_server", args)
 	second := e.ok("create_server", args)
 	if second.JSON["id"] != first.JSON["id"] || second.JSON["already_existed"] != true {
@@ -164,7 +173,7 @@ func TestExistingResourcesAreIdempotentByName(t *testing.T) {
 	if ports := entries(second, "ports"); len(ports) != 1 || ports[0]["existing"] != true {
 		t.Errorf("the repeat still says which are existing: %s", second.Text)
 	}
-	other := e.call("create_server", map[string]any{"name": "again", "key": existingKey(), "ports": []any{"pt-free-2"}, "volumes": []any{"vol-data"}})
+	other := e.call("create_server", map[string]any{"name": "again", "key": existingKey(), "ports": []any{"pt-free-2"}, "volumes": vols("vol-data")})
 	if other.errorCode() != "conflict" {
 		t.Errorf("another port is another server: %s", other.Text)
 	}
@@ -187,20 +196,20 @@ func TestExistingResourceRefusals(t *testing.T) {
 		{"port bound", nil, map[string]any{"ports": []any{"pt-bound"}}, "conflict", ""},
 		{"port on a network outside the allow-list", func(c *config.Config) { c.Policy.AllowedNetworks = []string{"private"} }, map[string]any{"ports": []any{"pt-public"}}, "policy_denied", "allowed_networks"},
 		{"port outside allowed_ports", func(c *config.Config) { c.Policy.AllowedPorts = []string{"pt-free-1"} }, map[string]any{"ports": []any{"pt-free-2"}}, "policy_denied", "allowed_ports"},
-		{"volume not found", nil, map[string]any{"volumes": []any{"nope"}}, "not_found", ""},
-		{"volume in use", nil, map[string]any{"volumes": []any{"vol-inuse"}}, "conflict", ""},
-		{"volume bootable", nil, map[string]any{"volumes": []any{"vol-boot"}}, "conflict", ""},
-		{"volume shared", nil, map[string]any{"volumes": []any{"vol-shared"}}, "conflict", ""},
-		{"volume outside allowed_volumes", func(c *config.Config) { c.Policy.AllowedVolumes = []string{"data-1"} }, map[string]any{"volumes": []any{"vol-data2"}}, "policy_denied", "allowed_volumes"},
+		{"volume not found", nil, map[string]any{"volumes": vols("nope")}, "not_found", ""},
+		{"volume in use", nil, map[string]any{"volumes": vols("vol-inuse")}, "conflict", ""},
+		{"volume bootable", nil, map[string]any{"volumes": vols("vol-boot")}, "conflict", ""},
+		{"volume shared", nil, map[string]any{"volumes": vols("vol-shared")}, "conflict", ""},
+		{"volume outside allowed_volumes", func(c *config.Config) { c.Policy.AllowedVolumes = []string{"data-1"} }, map[string]any{"volumes": vols("vol-data2")}, "policy_denied", "allowed_volumes"},
 		{"too many NICs", func(c *config.Config) { c.Policy.MaxNICsPerServer = 1 }, map[string]any{"ports": []any{"pt-free-1"}, "network": "private"}, "quota_exceeded", "max_nics_per_server"},
-		{"too many volumes", func(c *config.Config) { c.Policy.MaxVolumesPerServer = 1 }, map[string]any{"volumes": []any{"vol-data", "vol-data2"}}, "quota_exceeded", "max_volumes_per_server"},
+		{"too many volumes", func(c *config.Config) { c.Policy.MaxVolumesPerServer = 1 }, map[string]any{"volumes": vols("vol-data", "vol-data2")}, "quota_exceeded", "max_volumes_per_server"},
 		{"the same port twice", nil, map[string]any{"ports": []any{"pt-free-1", "pt-free-1"}}, "invalid_argument", ""},
 		{"the same port by id and by name", nil, map[string]any{"ports": []any{"pt-free-1", "reserved-1"}}, "invalid_argument", ""},
-		{"a reference with a control character", nil, map[string]any{"volumes": []any{"a\nb"}}, "invalid_argument", ""},
+		{"a reference with a control character", nil, map[string]any{"volumes": vols("a\nb")}, "invalid_argument", ""},
 		{"a list of numbers", nil, map[string]any{"ports": []any{1}}, "invalid_argument", ""},
 		{"ports not a list", nil, map[string]any{"ports": "pt-free-1"}, "invalid_argument", ""},
-		{"ports not allowed", func(c *config.Config) { c.Policy.AllowExistingPorts = false }, map[string]any{"ports": []any{"pt-free-1"}}, "policy_denied", "allow_existing_ports"},
-		{"volumes not allowed", func(c *config.Config) { c.Policy.AllowExistingVolumes = false }, map[string]any{"volumes": []any{"vol-data"}}, "policy_denied", "allow_existing_volumes"},
+		{"ports not allowed", func(c *config.Config) { c.Features[config.FeatureServerExistingPorts] = false }, map[string]any{"ports": []any{"pt-free-1"}}, "policy_denied", "features.server.existing_ports"},
+		{"volumes not allowed", func(c *config.Config) { c.Features[config.FeatureServerExistingVolumes] = false }, map[string]any{"volumes": vols("vol-data")}, "policy_denied", "features.server.existing_volumes"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -226,7 +235,7 @@ func TestExistingResourceRefusals(t *testing.T) {
 	t.Run("the refusals say why", func(t *testing.T) {
 		e := newExistingEnv(t, nil)
 		for volume, reason := range map[string]string{"vol-boot": "bootable", "vol-shared": "shared", "vol-inuse": "in-use"} {
-			res := e.call("create_server", map[string]any{"name": "web", "key": existingKey(), "volumes": []any{volume}})
+			res := e.call("create_server", map[string]any{"name": "web", "key": existingKey(), "volumes": vols(volume)})
 			if !strings.Contains(res.Text, reason) {
 				t.Errorf("%s: %s", volume, res.Text)
 			}
@@ -257,7 +266,7 @@ func TestRollbackReleasesExistingResources(t *testing.T) {
 			e := newExistingEnv(t, nil)
 			inject(e.fake)
 			res := e.call("create_server", map[string]any{
-				"name": "web", "key": generateKey("web-key"), "ports": []any{"pt-free-1"}, "volumes": []any{"vol-data"}, "floating_ip": true,
+				"name": "web", "key": generateKey("web-key"), "ports": []any{"pt-free-1"}, "volumes": vols("vol-data"), "floating_ip": true,
 			})
 			if !res.IsError || !strings.Contains(res.Text, "released, not deleted") {
 				t.Fatalf("got %s", res.Text)
@@ -283,7 +292,7 @@ func TestRollbackReleasesExistingResources(t *testing.T) {
 // S-12: deleting the server releases them too.
 func TestDeleteReleasesExistingResources(t *testing.T) {
 	e := newExistingEnv(t, nil)
-	e.ok("create_server", map[string]any{"name": "web", "key": existingKey(), "ports": []any{"pt-free-1"}, "volumes": []any{"vol-data"}, "network": "private"})
+	e.ok("create_server", map[string]any{"name": "web", "key": existingKey(), "ports": []any{"pt-free-1"}, "volumes": vols("vol-data"), "network": "private"})
 	res := e.ok("delete_server", map[string]any{"server": "web", "confirm_name": "mcp-web"})
 	released, _ := res.JSON["released_ports"].([]any)
 	volumes, _ := res.JSON["released_volumes"].([]any)
@@ -301,7 +310,7 @@ func TestDeleteReleasesExistingResources(t *testing.T) {
 		t.Errorf("%d ports", n)
 	}
 	// and the resources can be used again
-	e.ok("create_server", map[string]any{"name": "next", "key": existingKey(), "ports": []any{"pt-free-1"}, "volumes": []any{"vol-data"}})
+	e.ok("create_server", map[string]any{"name": "next", "key": existingKey(), "ports": []any{"pt-free-1"}, "volumes": vols("vol-data")})
 }
 
 // S-13: somebody else may take a port or a volume at any time.
@@ -316,7 +325,7 @@ func TestExistingResourcesAreContended(t *testing.T) {
 				defer wg.Done()
 				req := mcp.CallToolRequest{}
 				req.Params.Name = "create_server"
-				req.Params.Arguments = map[string]any{"name": name, "key": existingKey(), "ports": []any{"pt-free-1"}, "volumes": []any{"vol-data"}}
+				req.Params.Arguments = map[string]any{"name": name, "key": existingKey(), "ports": []any{"pt-free-1"}, "volumes": vols("vol-data")}
 				res, err := e.mcp.CallTool(context.Background(), req)
 				switch {
 				case err != nil:
@@ -350,7 +359,7 @@ func TestExistingResourcesAreContended(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				e := newExistingEnv(t, nil)
 				e.fake.TakeOnNextCreate(taken.ports, taken.volumes)
-				res := e.call("create_server", map[string]any{"name": "late", "key": generateKey("late-key"), "ports": []any{"pt-free-1"}, "volumes": []any{"vol-data"}})
+				res := e.call("create_server", map[string]any{"name": "late", "key": generateKey("late-key"), "ports": []any{"pt-free-1"}, "volumes": vols("vol-data")})
 				if res.errorCode() != "conflict" || !strings.Contains(res.Text, "taken by somebody else") {
 					t.Fatalf("got %s", res.Text)
 				}
@@ -472,7 +481,7 @@ func TestListPortsAndVolumes(t *testing.T) {
 
 func TestDryRunReportsExistingResources(t *testing.T) {
 	e := newExistingEnv(t, nil)
-	res := e.ok("create_server", map[string]any{"name": "web", "key": existingKey(), "ports": []any{"pt-free-1"}, "volumes": []any{"vol-data"}, "dry_run": true})
+	res := e.ok("create_server", map[string]any{"name": "web", "key": existingKey(), "ports": []any{"pt-free-1"}, "volumes": vols("vol-data"), "dry_run": true})
 	would, _ := res.JSON["would_create"].(map[string]any)
 	if ports, _ := would["existing_ports"].([]any); len(ports) != 1 || ports[0] != "pt-free-1" {
 		t.Errorf("got %s", res.Text)

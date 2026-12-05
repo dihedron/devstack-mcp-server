@@ -226,8 +226,8 @@ func TestExistingPortsAndVolumes(t *testing.T) {
 
 	for name, extra := range map[string]map[string]any{
 		"port":   {"ports": []any{port}},
-		"volume": {"volumes": []any{"lab-vol1"}},
-		"mixed":  {"ports": []any{"lab-port"}, "network": "mcp-net2", "volumes": []any{volumes[0], volumes[1]}, "volume_gb": 1},
+		"volume": {"volumes": []any{map[string]any{"volume": "lab-vol1"}}},
+		"mixed":  {"ports": []any{"lab-port"}, "network": "mcp-net2", "volumes": []any{map[string]any{"volume": volumes[0]}, map[string]any{"volume": volumes[1]}}, "volume_gb": 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := &session{t, s.mcp}

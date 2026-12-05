@@ -162,6 +162,13 @@ func (c *Cloud) FailRequest(method, prefix string, status int) {
 	c.rules = append(c.rules, failRule{method: method, prefix: prefix, status: status})
 }
 
+// ClearFailures forgets what FailRequest and FailPath asked for.
+func (c *Cloud) ClearFailures() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.rules, c.failures = nil, map[string]int{}
+}
+
 // AuthCalls is how many times a token was requested.
 func (c *Cloud) AuthCalls() int {
 	c.mu.Lock()

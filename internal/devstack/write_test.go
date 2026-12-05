@@ -66,6 +66,16 @@ func TestEnsureSSHAccessCreatesOnlyWhatIsMissing(t *testing.T) {
 	}
 }
 
+// newPort creates the port a server is booted on.
+func newPort(t *testing.T, client *Client) string {
+	t.Helper()
+	port, err := client.CreatePort(context.Background(), CreatePortOptions{Name: "nic", NetworkID: "net-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port.ID
+}
+
 func TestServerLifecycle(t *testing.T) {
 	client, fake := seeded(t)
 	ctx := context.Background()
@@ -74,7 +84,7 @@ func TestServerLifecycle(t *testing.T) {
 	}
 	fake.SetBuildPolls(3)
 	id, err := client.CreateServer(ctx, CreateServerOptions{
-		Name: "mcp-x", ImageID: "img-1", FlavorID: "f-1", NetworkID: "net-1", KeyName: "k1",
+		Name: "mcp-x", ImageID: "img-1", FlavorID: "f-1", PortIDs: []string{newPort(t, client)}, KeyName: "k1",
 		Metadata: map[string]string{"managed-by": "devstack-mcp-server"}, UserData: "#cloud-config",
 	})
 	if err != nil {
@@ -118,7 +128,7 @@ func TestServerLifecycle(t *testing.T) {
 func TestWaitStopsOnErrorAndOnTimeout(t *testing.T) {
 	client, fake := seeded(t)
 	fake.FailBuilds("No valid host was found")
-	id, err := client.CreateServer(context.Background(), CreateServerOptions{Name: "mcp-bad", ImageID: "img-1", FlavorID: "f-1", NetworkID: "net-1"})
+	id, err := client.CreateServer(context.Background(), CreateServerOptions{Name: "mcp-bad", ImageID: "img-1", FlavorID: "f-1", PortIDs: []string{newPort(t, client)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +139,7 @@ func TestWaitStopsOnErrorAndOnTimeout(t *testing.T) {
 
 	fake.FailBuilds("")
 	fake.SetBuildPolls(1_000_000)
-	id, err = client.CreateServer(context.Background(), CreateServerOptions{Name: "mcp-slow", ImageID: "img-1", FlavorID: "f-1", NetworkID: "net-1"})
+	id, err = client.CreateServer(context.Background(), CreateServerOptions{Name: "mcp-slow", ImageID: "img-1", FlavorID: "f-1", PortIDs: []string{newPort(t, client)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,12 +155,9 @@ func TestWaitStopsOnErrorAndOnTimeout(t *testing.T) {
 func TestFloatingIPLifecycle(t *testing.T) {
 	client, fake := seeded(t)
 	ctx := context.Background()
-	id, err := client.CreateServer(ctx, CreateServerOptions{Name: "mcp-f", ImageID: "img-1", FlavorID: "f-1", NetworkID: "net-1"})
+	id, err := client.CreateServer(ctx, CreateServerOptions{Name: "mcp-f", ImageID: "img-1", FlavorID: "f-1", PortIDs: []string{newPort(t, client)}})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := client.AttachFloatingIP(ctx, "net-2", id, ""); err == nil {
-		t.Error("a server that is still building has no port")
 	}
 	if _, err := client.Wait(ctx, id, time.Millisecond, func(s Server) bool { return s.Status == "ACTIVE" }, nil); err != nil {
 		t.Fatal(err)

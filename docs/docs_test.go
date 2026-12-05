@@ -129,7 +129,7 @@ func TestErrorAndPolicyCodes(t *testing.T) {
 
 func TestThreatsAndCommands(t *testing.T) {
 	doc := manual(t)
-	for i := 1; i <= 20; i++ {
+	for i := 1; i <= 36; i++ {
 		if id := "T-" + strconv.Itoa(i) + " "; !strings.Contains(doc, "| "+id) {
 			t.Errorf("the threat model lacks %s", id)
 		}

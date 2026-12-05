@@ -83,3 +83,33 @@ func TestDotEnvLogging(t *testing.T) {
 		})
 	}
 }
+
+// CR-5: with a system configuration the binary ignores .env and log streams.
+func TestSystemModeIgnoresTheCallersEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	bin, system := filepath.Join(dir, "devstack-mcp-server"), filepath.Join(dir, "system.yaml")
+	build := exec.Command("go", "build", "-ldflags", "-X github.com/dihedron/devstack-mcp-server/pkg/metadata.DotEnvVarName=DEVSTACK_MCP_SERVER_DOTENV -X github.com/dihedron/devstack-mcp-server/internal/config.systemPath="+system, "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	for name, content := range map[string]string{system: "cloud: lab\n", filepath.Join(dir, "caller.env"): "DEVSTACK_MCP_SERVER_LOG_LEVEL=debug\n"} {
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(bin, "version")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "DEVSTACK_MCP_SERVER_DOTENV="+filepath.Join(dir, "caller.env"), "DEVSTACK_MCP_SERVER_LOG_STREAM=file")
+	out, err := cmd.CombinedOutput()
+	if err != nil || strings.Contains(string(out), "level=") {
+		t.Errorf("run: %v\n%s", err, out)
+	}
+	show := exec.Command(bin, "config", "show")
+	show.Dir = dir
+	if out, err := show.CombinedOutput(); os.Getuid() != 0 && (err == nil || !strings.Contains(string(out), "root only")) {
+		t.Errorf("config show: %v\n%s", err, out)
+	}
+	if logs, _ := filepath.Glob(filepath.Join(dir, "*.log")); len(logs) != 0 {
+		t.Errorf("a log file was written: %v", logs)
+	}
+}

@@ -41,7 +41,7 @@ The adversaries are a prompt-injected or confused agent, which is the principal 
 | T-11 | weak keys | ed25519 by default; RSA below 3072 bits and DSA refused |
 | T-12 | another local user reading keys or the audit log | `0700` directories and `0600` files, checked at start |
 | T-13 | repudiation | append-only audit of every change |
-| T-14 | network exposure of the server | stdio only, no listener |
+| T-14 | network exposure of the server | stdio, or as a service a local Unix socket; no network listener |
 | T-15 | races between check and action | a keyed mutex and a re-read before every destructive call |
 | T-16 | malicious or vulnerable dependency | few direct dependencies; `govulncheck` and a secret scan before every commit |
 | T-17 | a panic ending the session | recovery per call, `internal` and the request identifier |
@@ -50,7 +50,7 @@ The adversaries are a prompt-injected or confused agent, which is the principal 
 | T-20 | destroying a pre-existing resource through rollback or deletion | existing ports and volumes are released, never deleted; only resources made for the machine are removed |
 | T-21 | the mount script destroying data on a volume | a filesystem is made only on a device with no signature; never forced; disks found by volume id |
 | T-22 | command injection through mount points | a strict character set and a prefix list, checked again where the script is written; fuzzed |
-| T-23 | the agent's shell obtaining the credentials from the vault | SPIRE selectors on user, group and binary path; set-group-ID; one OpenBao policy per identity |
+| T-23 | the agent's shell obtaining the credentials from the vault | SPIRE selectors on user, group and binary path; set-group-ID; an OpenBao policy that gives each identity its own secret only |
 | T-24 | the user capturing the SVID or credentials through the real binary | system configuration only, no overrides, environment dropped, no core dumps, pinned CA |
 | T-25 | a user reading another user's secret | the OpenBao policy is bound to the SVID's subject |
 | T-26 | secrets left on disk, in logs or in core dumps | memory only, masked type, scrubbed errors, no response bodies quoted, core dumps off |

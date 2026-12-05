@@ -10,6 +10,7 @@ SocketUser=root
 SocketGroup=devstack-mcp-users
 SocketMode=0660
 MaxConnections=8
+RemoveOnStop=yes
 
 [Install]
 WantedBy=sockets.target

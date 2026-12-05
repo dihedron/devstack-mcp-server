@@ -77,7 +77,7 @@ func (d Deps) power(t transition) mutateFunc {
 		if err != nil {
 			return fail(ctx, err), nil
 		}
-		defer d.locks.lock("server:" + s.Name)()
+		defer d.locks.lock(serverLock + s.Name)()
 		if s, err = d.Client.FindServer(ctx, s.ID); err != nil {
 			return fail(ctx, err), nil
 		}
@@ -100,22 +100,29 @@ func (d Deps) power(t transition) mutateFunc {
 		m.did("server", s.ID)
 		answer := map[string]any{"id": s.ID, "name": s.Name, "status": s.Status, "changed": true}
 		if wait {
-			report := progressReporter(ctx, req)
-			waitCtx, cancel := context.WithTimeout(ctx, d.Policy.Wait(0))
-			last, err := d.Client.Wait(waitCtx, s.ID, d.PollInterval, func(s devstack.Server) bool { return slices.Contains(t.to, s.Status) },
-				func(s devstack.Server) { report("the server is " + s.Status) })
-			cancel()
-			switch {
-			case err != nil && ctx.Err() != nil:
+			if err := d.awaitState(ctx, req, t, s.ID, answer); err != nil {
 				return fail(ctx, err), nil
-			case err != nil && waitCtx.Err() != nil:
-				answer["warnings"] = []string{"the server had not reached " + t.to[0] + " when the policy's wait limit ended: check get_server"}
-			case err != nil:
-				return fail(ctx, err), nil
-			default:
-				answer["status"] = last.Status
 			}
 		}
 		return ok(ctx, answer)
 	}
+}
+
+// awaitState waits for the state a transition ends in and records in the answer
+// where the server got to.
+func (d Deps) awaitState(ctx context.Context, req mcp.CallToolRequest, t transition, id string, answer map[string]any) error {
+	report := progressReporter(ctx, req)
+	waitCtx, cancel := context.WithTimeout(ctx, d.Policy.Wait(0))
+	defer cancel()
+	last, err := d.Client.Wait(waitCtx, id, d.PollInterval, func(s devstack.Server) bool { return slices.Contains(t.to, s.Status) },
+		func(s devstack.Server) { report("the server is " + s.Status) })
+	switch {
+	case err == nil:
+		answer["status"] = last.Status
+	case ctx.Err() == nil && waitCtx.Err() != nil:
+		answer["warnings"] = []string{"the server had not reached " + t.to[0] + " when the policy's wait limit ended: check get_server"}
+	default:
+		return err
+	}
+	return nil
 }

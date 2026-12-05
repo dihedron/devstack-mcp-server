@@ -120,23 +120,31 @@ func (d Deps) inventoryHost(s devstack.Server, advertisedUser string) (inventory
 // INI lines are built from fields that were all validated above.
 func renderInventory(hosts []inventoryHost, format string) (string, error) {
 	if format == "ini" {
-		var b strings.Builder
-		for _, h := range hosts {
-			fmt.Fprintf(&b, "%s ansible_host=%s", h.alias, h.address)
-			if h.user != "" {
-				fmt.Fprintf(&b, " ansible_user=%s", h.user)
-			}
-			if h.keyFile != "" {
-				fmt.Fprintf(&b, " ansible_ssh_private_key_file=%s", h.keyFile)
-			}
-			if len(h.mounts) > 0 {
-				// the paths hold only letters, digits, '_', '-' and '/'
-				fmt.Fprintf(&b, ` mcp_mounts='["%s"]'`, strings.Join(h.mounts, `","`))
-			}
-			b.WriteString("\n")
-		}
-		return b.String(), nil
+		return renderINI(hosts), nil
 	}
+	return renderYAML(hosts)
+}
+
+func renderINI(hosts []inventoryHost) string {
+	var b strings.Builder
+	for _, h := range hosts {
+		fmt.Fprintf(&b, "%s ansible_host=%s", h.alias, h.address)
+		if h.user != "" {
+			fmt.Fprintf(&b, " ansible_user=%s", h.user)
+		}
+		if h.keyFile != "" {
+			fmt.Fprintf(&b, " ansible_ssh_private_key_file=%s", h.keyFile)
+		}
+		if len(h.mounts) > 0 {
+			// the paths hold only letters, digits, '_', '-' and '/'
+			fmt.Fprintf(&b, ` mcp_mounts='["%s"]'`, strings.Join(h.mounts, `","`))
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+func renderYAML(hosts []inventoryHost) (string, error) {
 	entries := map[string]map[string]any{}
 	for _, h := range hosts {
 		vars := map[string]any{"ansible_host": h.address}

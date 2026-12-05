@@ -101,80 +101,101 @@ func (d Deps) parseVolumes(args arguments) ([]volumeSpec, error) {
 	var out []volumeSpec
 	refs, mounts := map[string]bool{}, map[string]bool{}
 	for _, item := range list {
-		object, isObject := item.(map[string]any)
-		if !isObject {
-			return nil, invalidArgf(`each volume is an object: {"volume": "<id or name>"} or {"size_gb": 10}`)
-		}
-		fields := sub(object)
-		if err := fields.only("volume", "size_gb", "type", "mount_point", "filesystem"); err != nil {
+		v, err := readVolume(item)
+		if err != nil {
 			return nil, err
 		}
-		var v volumeSpec
-		var err error
-		if v.ref, err = fields.text("volume", false); err != nil {
+		if err := d.checkVolumeSource(&v, refs); err != nil {
 			return nil, err
 		}
-		if v.sizeGB, err = fields.integer("size_gb", 0); err != nil {
+		if err := d.checkVolumeMount(&v, mounts); err != nil {
 			return nil, err
-		}
-		if v.volumeType, err = fields.text("type", false); err != nil {
-			return nil, err
-		}
-		if v.mount, err = fields.text("mount_point", false); err != nil {
-			return nil, err
-		}
-		if v.filesystem, err = fields.text("filesystem", false); err != nil {
-			return nil, err
-		}
-		switch {
-		case (v.ref == "") == (v.sizeGB == 0) || v.sizeGB < 0:
-			return nil, invalidArgf(`each volume has either "volume" (an existing one) or a positive "size_gb" (a new one)`)
-		case v.ref != "":
-			if v.volumeType != "" {
-				return nil, invalidArgf("the type of an existing volume cannot be chosen")
-			}
-			if err := d.Policy.Require(d.eitherFeature(config.FeatureServerExistingVolumes, config.FeatureVolumeCreate)); err != nil {
-				return nil, err
-			}
-			if v.ref, err = d.Policy.ResourceRef("volume", v.ref); err != nil {
-				return nil, err
-			}
-			if refs[v.ref] {
-				return nil, invalidArgf("the volume %q is named twice", sanitizeLine(v.ref, 60))
-			}
-			refs[v.ref] = true
-		default:
-			if err := d.Policy.Require(config.FeatureVolumeCreate); err != nil {
-				return nil, err
-			}
-			if err := d.Policy.VolumeType(v.volumeType); err != nil {
-				return nil, err
-			}
-		}
-		switch {
-		case v.mount == "" && v.filesystem != "":
-			return nil, invalidArgf("filesystem needs a mount_point")
-		case v.mount != "":
-			if err := d.Policy.Require(config.FeatureServerMounts); err != nil {
-				return nil, err
-			}
-			if err := d.Policy.MountPoint(v.mount); err != nil {
-				return nil, err
-			}
-			if mounts[v.mount] {
-				return nil, invalidArgf("two volumes cannot be mounted on %s", v.mount)
-			}
-			mounts[v.mount] = true
-			if v.filesystem == "" {
-				v.filesystem = cloudinit.Filesystems[0]
-			}
-			if !slices.Contains(cloudinit.Filesystems, v.filesystem) {
-				return nil, invalidArgf("the filesystem must be one of %s", strings.Join(cloudinit.Filesystems, ", "))
-			}
 		}
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// readVolume reads the fields of one entry of the volumes argument.
+func readVolume(item any) (v volumeSpec, err error) {
+	object, isObject := item.(map[string]any)
+	if !isObject {
+		return v, invalidArgf(`each volume is an object: {"volume": "<id or name>"} or {"size_gb": 10}`)
+	}
+	fields := sub(object)
+	if err = fields.only("volume", "size_gb", "type", "mount_point", "filesystem"); err != nil {
+		return v, err
+	}
+	if v.ref, err = fields.text("volume", false); err != nil {
+		return v, err
+	}
+	if v.sizeGB, err = fields.integer("size_gb", 0); err != nil {
+		return v, err
+	}
+	if v.volumeType, err = fields.text("type", false); err != nil {
+		return v, err
+	}
+	if v.mount, err = fields.text("mount_point", false); err != nil {
+		return v, err
+	}
+	v.filesystem, err = fields.text("filesystem", false)
+	return v, err
+}
+
+// checkVolumeSource checks the existing volume, or the new one to be made; refs
+// are the existing volumes named so far.
+func (d Deps) checkVolumeSource(v *volumeSpec, refs map[string]bool) (err error) {
+	if (v.ref == "") == (v.sizeGB == 0) || v.sizeGB < 0 {
+		return invalidArgf(`each volume has either "volume" (an existing one) or a positive "size_gb" (a new one)`)
+	}
+	if v.ref == "" {
+		if err := d.Policy.Require(config.FeatureVolumeCreate); err != nil {
+			return err
+		}
+		return d.Policy.VolumeType(v.volumeType)
+	}
+	if v.volumeType != "" {
+		return invalidArgf("the type of an existing volume cannot be chosen")
+	}
+	if err := d.Policy.Require(d.eitherFeature(config.FeatureServerExistingVolumes, config.FeatureVolumeCreate)); err != nil {
+		return err
+	}
+	if v.ref, err = d.Policy.ResourceRef("volume", v.ref); err != nil {
+		return err
+	}
+	if refs[v.ref] {
+		return invalidArgf("the volume %q is named twice", sanitizeLine(v.ref, 60))
+	}
+	refs[v.ref] = true
+	return nil
+}
+
+// checkVolumeMount checks where a volume is to be mounted, if anywhere; mounts
+// are the mount points taken so far.
+func (d Deps) checkVolumeMount(v *volumeSpec, mounts map[string]bool) error {
+	if v.mount == "" {
+		if v.filesystem != "" {
+			return invalidArgf("filesystem needs a mount_point")
+		}
+		return nil
+	}
+	if err := d.Policy.Require(config.FeatureServerMounts); err != nil {
+		return err
+	}
+	if err := d.Policy.MountPoint(v.mount); err != nil {
+		return err
+	}
+	if mounts[v.mount] {
+		return invalidArgf("two volumes cannot be mounted on %s", v.mount)
+	}
+	mounts[v.mount] = true
+	if v.filesystem == "" {
+		v.filesystem = cloudinit.Filesystems[0]
+	}
+	if !slices.Contains(cloudinit.Filesystems, v.filesystem) {
+		return invalidArgf("the filesystem must be one of %s", strings.Join(cloudinit.Filesystems, ", "))
+	}
+	return nil
 }
 
 // waitPort polls a port until done says so, within the policy's limit.

@@ -19,6 +19,9 @@ import (
 	"github.com/dihedron/devstack-mcp-server/internal/keys"
 )
 
+// featureRule prefixes the name of a feature in the rule of a refusal.
+const featureRule = "features."
+
 // Code is the stable code of a refusal, as the tools report it.
 type Code string
 
@@ -120,7 +123,7 @@ func (p *Policy) Require(feature string) error {
 	if p.Enabled(feature) {
 		return nil
 	}
-	return denied("features."+feature, "the feature %s is not enabled", feature)
+	return denied(featureRule+feature, "the feature %s is not enabled", feature)
 }
 
 // ---- allow-lists ------------------------------------------------------------
@@ -271,7 +274,7 @@ func (p *Policy) SSHSource(text string) (netip.Prefix, error) {
 	}
 	prefix = prefix.Masked()
 	if prefix.Bits() == 0 && !p.Enabled(config.FeatureSSHWorldOpen) {
-		return netip.Prefix{}, denied("features."+config.FeatureSSHWorldOpen, "SSH cannot be opened to the whole internet")
+		return netip.Prefix{}, denied(featureRule+config.FeatureSSHWorldOpen, "SSH cannot be opened to the whole internet")
 	}
 	if len(p.sshPrefixes) == 0 {
 		return netip.Prefix{}, denied("ssh_source_cidrs", "no source is configured for SSH rules")
@@ -313,7 +316,7 @@ func (p *Policy) Managed(managed bool) error {
 	if managed || p.Enabled(config.FeatureManageUnmanaged) {
 		return nil
 	}
-	return &Error{Code: CodeNotManaged, Rule: "features." + config.FeatureManageUnmanaged, Message: "this resource was not created by this server, and the policy does not allow acting on it"}
+	return &Error{Code: CodeNotManaged, Rule: featureRule + config.FeatureManageUnmanaged, Message: "this resource was not created by this server, and the policy does not allow acting on it"}
 }
 
 // AllowedPublicKeyDirs are the directories a public key file may be read from.

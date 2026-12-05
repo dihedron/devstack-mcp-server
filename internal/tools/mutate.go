@@ -11,6 +11,15 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 )
 
+// serverLock and keypairLock prefix the name in the key of a keyedMutex.
+const (
+	serverLock  = "server:"
+	keypairLock = "keypair:"
+)
+
+// kindFloatingIP is the kind of a floating IP in the audit log.
+const kindFloatingIP = "floating-ip"
+
 // keyedMutex serialises the calls that work on the same resource name, so that
 // two concurrent "create this server" cannot both pass the uniqueness check.
 type keyedMutex struct {
@@ -149,12 +158,12 @@ func notFoundf(format string, args ...any) error {
 // goes, or one that does nothing if the client did not ask.
 func progressReporter(ctx context.Context, req mcp.CallToolRequest) func(message string) {
 	if req.Params.Meta == nil || req.Params.Meta.ProgressToken == nil {
-		return func(string) {}
+		return func(string) { /* the client did not ask for progress */ }
 	}
 	token := req.Params.Meta.ProgressToken
 	srv := server.ServerFromContext(ctx)
 	if srv == nil {
-		return func(string) {}
+		return func(string) { /* no server to send the notification through */ }
 	}
 	step := 0
 	return func(message string) {

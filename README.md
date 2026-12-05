@@ -1,8 +1,16 @@
+<p align="center">
+  <img src="docs/common/artwork/logo.svg" width="220" alt="devstack-mcp-server logo: the OpenStack mark on a circuit board">
+</p>
+
 # devstack-mcp-server
 
 An [MCP](https://modelcontextprotocol.io) server that lets an AI agent create and manage virtual machines on one project of a DevStack (OpenStack) cloud, within limits set by the operator: it creates VMs and either generates a key pair or injects an existing public key, so that you can connect to them with SSH, Ansible or any other tool.
 
 **Status:** version 0.1.0 (pre-1.0: no backward compatibility is kept between releases). The full documentation is the Manual (PDF, attached to each release; sources in [docs/manual](docs/manual)); the design is in [.specs/devstack-mcp-server.md](.specs/devstack-mcp-server.md).
+
+## Disclaimer
+
+This is a personal project, meant to ease the integration of development tools and to foster good integration testing practices against real virtual machines. It is not associated with, endorsed by or sponsored by the OpenInfra Foundation. OpenStack, DevStack and the OpenStack logo are trademarks or projects of their respective owners.
 
 ## What it does
 

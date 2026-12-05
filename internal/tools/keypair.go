@@ -80,7 +80,7 @@ func (d Deps) createKeypair(ctx context.Context, req mcp.CallToolRequest, m *mut
 	if err != nil {
 		return fail(ctx, err), nil
 	}
-	defer d.locks.lock("keypair:" + full)()
+	defer d.locks.lock(keypairLock + full)()
 
 	existing, err := d.Client.Keypairs(ctx)
 	if err != nil {
@@ -162,7 +162,7 @@ func (d Deps) importKeypair(ctx context.Context, req mcp.CallToolRequest, m *mut
 		// the messages of the keys package never quote the input
 		return fail(ctx, invalidArgf("%s", err.Error())), nil
 	}
-	defer d.locks.lock("keypair:" + full)()
+	defer d.locks.lock(keypairLock + full)()
 
 	existing, err := d.Client.Keypairs(ctx)
 	if err != nil {
@@ -217,7 +217,7 @@ func (d Deps) deleteKeypair(ctx context.Context, req mcp.CallToolRequest, m *mut
 	if err := d.Policy.Confirm(confirm, name, actual); err != nil {
 		return fail(ctx, err), nil
 	}
-	defer d.locks.lock("keypair:" + actual)()
+	defer d.locks.lock(keypairLock + actual)()
 	if dry {
 		return ok(ctx, map[string]any{"dry_run": true, "would_delete": map[string]any{"keypair": actual}})
 	}

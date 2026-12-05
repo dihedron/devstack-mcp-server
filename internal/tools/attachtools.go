@@ -77,7 +77,7 @@ func (d Deps) prepareAttach(ctx context.Context, req mcp.CallToolRequest, kind s
 			return nil, err
 		}
 	}
-	call.unlock = d.locks.lock("server:" + call.server.Name)
+	call.unlock = d.locks.lock(serverLock + call.server.Name)
 	// read again: another call may have changed it while this one waited
 	if call.server, err = d.Client.FindServer(ctx, call.server.ID); err == nil && call.server.Status != "ACTIVE" && call.server.Status != "SHUTOFF" {
 		err = conflictf("the server is %s: attach and detach need it ACTIVE or SHUTOFF", sanitizeLine(call.server.Status, 20))

@@ -247,18 +247,9 @@ func (d Deps) ensurePort(ctx context.Context, plan *portPlan, dry bool, m *mutat
 			return nil, false, err
 		}
 	}
-	existing, err := d.Client.Ports(ctx)
-	if err != nil {
-		return nil, false, err
-	}
-	for _, p := range existing {
-		if p.Name != plan.name {
-			continue
-		}
-		if !d.managedPort(p) || p.NetworkID != network.ID || (plan.fixedIP.IsValid() && !slices.Contains(p.FixedIPs, plan.fixedIP.String())) {
-			return nil, false, conflictf("a port named %s already exists (%s) and it is not the one these arguments describe", plan.name, p.ID)
-		}
-		return &p, true, nil
+	same, err := d.samePort(ctx, plan, network.ID)
+	if err != nil || same != nil {
+		return same, same != nil, err
 	}
 	var use policy.Usage
 	if err := d.resourceUsage(ctx, &use); err != nil {
@@ -267,33 +258,9 @@ func (d Deps) ensurePort(ctx context.Context, plan *portPlan, dry bool, m *mutat
 	if err := d.Policy.NewPorts(use, 1); err != nil {
 		return nil, false, err
 	}
-	var groupIDs []string
-	for _, group := range plan.groups {
-		if plan.ensureSSH {
-			if dry {
-				continue
-			}
-			access, err := d.Client.EnsureSSHAccess(ctx, group, d.Policy.SSHSources())
-			if err != nil {
-				return nil, false, err
-			}
-			if access.GroupCreated {
-				m.did("security-group", access.GroupID)
-			}
-			groupIDs = append(groupIDs, access.GroupID)
-			continue
-		}
-		id, err := d.Client.SecurityGroupID(ctx, group)
-		if err != nil {
-			return nil, false, err
-		}
-		if id == "" {
-			return nil, false, notFoundf("no security group is named %s", sanitizeLine(group, 60))
-		}
-		groupIDs = append(groupIDs, id)
-	}
-	if dry {
-		return nil, false, nil
+	groupIDs, err := d.portGroups(ctx, plan, dry, m)
+	if err != nil || dry {
+		return nil, false, err
 	}
 	opts := devstack.CreatePortOptions{Name: plan.name, NetworkID: network.ID, SecurityGroupIDs: groupIDs, Tags: portTags(plan.tags)}
 	if plan.fixedIP.IsValid() {
@@ -307,6 +274,61 @@ func (d Deps) ensurePort(ctx context.Context, plan *portPlan, dry bool, m *mutat
 		return nil, false, err
 	}
 	return created, false, nil
+}
+
+// samePort is the port that already is what the plan describes, if any; another
+// one with its name is a conflict.
+func (d Deps) samePort(ctx context.Context, plan *portPlan, networkID string) (*devstack.Port, error) {
+	existing, err := d.Client.Ports(ctx)
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(existing, func(p devstack.Port) bool { return p.Name == plan.name })
+	if i < 0 {
+		return nil, nil
+	}
+	p := existing[i]
+	if !d.managedPort(p) || p.NetworkID != networkID || (plan.fixedIP.IsValid() && !slices.Contains(p.FixedIPs, plan.fixedIP.String())) {
+		return nil, conflictf("a port named %s already exists (%s) and it is not the one these arguments describe", plan.name, p.ID)
+	}
+	return &p, nil
+}
+
+// portGroups are the ids of the security groups of a new port. A dry run
+// creates no SSH group.
+func (d Deps) portGroups(ctx context.Context, plan *portPlan, dry bool, m *mutation) ([]string, error) {
+	var ids []string
+	for _, group := range plan.groups {
+		if plan.ensureSSH && dry {
+			continue
+		}
+		id, err := d.portGroup(ctx, group, plan.ensureSSH, m)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+// portGroup is the id of an existing security group, or of the SSH group, which
+// is made if needed.
+func (d Deps) portGroup(ctx context.Context, group string, ensureSSH bool, m *mutation) (string, error) {
+	if ensureSSH {
+		access, err := d.Client.EnsureSSHAccess(ctx, group, d.Policy.SSHSources())
+		if err != nil {
+			return "", err
+		}
+		if access.GroupCreated {
+			m.did("security-group", access.GroupID)
+		}
+		return access.GroupID, nil
+	}
+	id, err := d.Client.SecurityGroupID(ctx, group)
+	if err == nil && id == "" {
+		err = notFoundf("no security group is named %s", sanitizeLine(group, 60))
+	}
+	return id, err
 }
 
 func (d Deps) createPort(ctx context.Context, req mcp.CallToolRequest, m *mutation) (*mcp.CallToolResult, error) {
@@ -582,60 +604,78 @@ type tagged struct {
 func (d Deps) findTagged(ctx context.Context, kind, ref string) (*tagged, error) {
 	switch kind {
 	case "server":
-		s, err := d.findServer(ctx, ref)
-		if err != nil {
-			return nil, err
-		}
-		return &tagged{s.ID, s.Name, d.managed(*s), s.Metadata, func(ctx context.Context, set map[string]string, remove []string) error {
-			return d.Client.ChangeServerMetadata(ctx, s.ID, set, remove)
-		}}, nil
+		return d.taggedServer(ctx, ref)
 	case "volume":
-		list, err := d.Client.Volumes(ctx)
-		if err != nil {
-			return nil, err
-		}
-		v, err := findResource(d, "volume", ref, list, volumeID, volName)
-		if err != nil {
-			return nil, err
-		}
-		return &tagged{v.ID, v.Name, d.managedVolume(v), v.Metadata, func(ctx context.Context, set map[string]string, remove []string) error {
-			all := maps.Clone(v.Metadata)
-			if all == nil {
-				all = map[string]string{}
-			}
-			for _, k := range remove {
-				delete(all, k)
-			}
-			maps.Copy(all, set)
-			return d.Client.SetVolumeMetadata(ctx, v.ID, all)
-		}}, nil
+		return d.taggedVolume(ctx, ref)
 	case "port":
-		list, err := d.Client.Ports(ctx)
-		if err != nil {
-			return nil, err
-		}
-		p, err := findResource(d, "port", ref, list, portID, portName)
-		if err != nil {
-			return nil, err
-		}
-		return &tagged{p.ID, p.Name, d.managedPort(p), portMetadata(p.Tags), func(ctx context.Context, set map[string]string, remove []string) error {
-			var add, drop []string
-			for _, tag := range p.Tags {
-				k, v, _ := strings.Cut(tag, "=")
-				if newValue, replaced := set[k]; slices.Contains(remove, k) || (replaced && newValue != v) {
-					drop = append(drop, tag)
-				}
-			}
-			for k, v := range set {
-				if !slices.Contains(p.Tags, k+"="+v) {
-					add = append(add, k+"="+v)
-				}
-			}
-			sort.Strings(add)
-			return d.Client.ChangePortTags(ctx, p.ID, add, drop)
-		}}, nil
+		return d.taggedPort(ctx, ref)
 	}
 	return nil, invalidArgf("the kind must be server, port or volume")
+}
+
+func (d Deps) taggedServer(ctx context.Context, ref string) (*tagged, error) {
+	s, err := d.findServer(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return &tagged{s.ID, s.Name, d.managed(*s), s.Metadata, func(ctx context.Context, set map[string]string, remove []string) error {
+		return d.Client.ChangeServerMetadata(ctx, s.ID, set, remove)
+	}}, nil
+}
+
+func (d Deps) taggedVolume(ctx context.Context, ref string) (*tagged, error) {
+	list, err := d.Client.Volumes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	v, err := findResource(d, "volume", ref, list, volumeID, volName)
+	if err != nil {
+		return nil, err
+	}
+	return &tagged{v.ID, v.Name, d.managedVolume(v), v.Metadata, func(ctx context.Context, set map[string]string, remove []string) error {
+		all := maps.Clone(v.Metadata)
+		if all == nil {
+			all = map[string]string{}
+		}
+		for _, k := range remove {
+			delete(all, k)
+		}
+		maps.Copy(all, set)
+		return d.Client.SetVolumeMetadata(ctx, v.ID, all)
+	}}, nil
+}
+
+func (d Deps) taggedPort(ctx context.Context, ref string) (*tagged, error) {
+	list, err := d.Client.Ports(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p, err := findResource(d, "port", ref, list, portID, portName)
+	if err != nil {
+		return nil, err
+	}
+	return &tagged{p.ID, p.Name, d.managedPort(p), portMetadata(p.Tags), func(ctx context.Context, set map[string]string, remove []string) error {
+		add, drop := portTagChanges(p.Tags, set, remove)
+		return d.Client.ChangePortTags(ctx, p.ID, add, drop)
+	}}, nil
+}
+
+// portTagChanges are the "key=value" tags of a port to add and to drop, to set
+// and remove the keys asked for.
+func portTagChanges(tags []string, set map[string]string, remove []string) (add, drop []string) {
+	for _, tag := range tags {
+		k, v, _ := strings.Cut(tag, "=")
+		if newValue, replaced := set[k]; slices.Contains(remove, k) || (replaced && newValue != v) {
+			drop = append(drop, tag)
+		}
+	}
+	for k, v := range set {
+		if !slices.Contains(tags, k+"="+v) {
+			add = append(add, k+"="+v)
+		}
+	}
+	sort.Strings(add)
+	return add, drop
 }
 
 func (d Deps) tagResource(ctx context.Context, req mcp.CallToolRequest, m *mutation) (*mcp.CallToolResult, error) {

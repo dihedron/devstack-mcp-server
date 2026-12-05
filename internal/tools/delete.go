@@ -191,6 +191,106 @@ func (d Deps) detachAll(ctx context.Context, serverID string, ports, volumes []s
 	return nil
 }
 
+// deletion is what delete_server will do to a server.
+type deletion struct {
+	// ownPorts and ownVolumes were made for the server.
+	ownPorts   []devstack.Port
+	ownVolumes []devstack.Volume
+	// released were there before the server; detach is those and what is kept.
+	releasedPorts, releasedVolumes []string
+	detachPorts, detachVolumes     []string
+}
+
+func (p *deletion) detaches() bool { return len(p.detachPorts)+len(p.detachVolumes) > 0 }
+
+func (d Deps) planDelete(ctx context.Context, o deleteOptions, s *devstack.Server) (*deletion, error) {
+	attached, err := d.Client.ServerVolumes(ctx, s.ID)
+	if err != nil {
+		return nil, err
+	}
+	p := &deletion{releasedPorts: metadataIDs(*s, portsMetadata), releasedVolumes: metadataIDs(*s, volumesMetadata)}
+	if p.ownPorts, p.ownVolumes, err = d.owned(ctx, s.Name, s.ID, attached); err != nil {
+		return nil, err
+	}
+	bound, err := d.Client.ServerPorts(ctx, s.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, port := range bound {
+		if slices.Contains(p.releasedPorts, port.ID) || (o.keepPorts && d.ownPort(port, s.Name)) {
+			p.detachPorts = append(p.detachPorts, port.ID)
+		}
+	}
+	for _, a := range attached {
+		kept := o.keepVolumes && slices.ContainsFunc(p.ownVolumes, func(v devstack.Volume) bool { return v.ID == a.VolumeID })
+		if kept || slices.Contains(p.releasedVolumes, a.VolumeID) {
+			p.detachVolumes = append(p.detachVolumes, a.VolumeID)
+		}
+	}
+	return p, nil
+}
+
+// would is the answer of a dry run.
+func (p *deletion) would(o deleteOptions, s *devstack.Server) map[string]any {
+	would := map[string]any{"server": s.Name, "id": s.ID}
+	setList(would, "detach_first_ports", p.detachPorts)
+	setList(would, "detach_first_volumes", p.detachVolumes)
+	if !o.keepPorts {
+		setList(would, "ports", portIDs(p.ownPorts))
+	}
+	if !o.keepVolumes {
+		setList(would, "volumes", volumeIDs(p.ownVolumes))
+	}
+	return map[string]any{"dry_run": true, "would_delete": would}
+}
+
+// releaseFirst does what has to be done while the server is still there:
+// release the floating IP and detach what must outlive the server.
+func (d Deps) releaseFirst(ctx context.Context, o deleteOptions, s *devstack.Server, p *deletion, answer map[string]any, m *mutation) (warnings []string, err error) {
+	// the floating IP is found through the ports: look before detaching them
+	var fip *devstack.FloatingIP
+	if o.releaseFloating && d.Policy.Enabled(config.FeatureServerFloatingIP) {
+		if fip, err = d.Client.ServerFloatingIP(ctx, s.ID); err != nil {
+			return nil, err
+		}
+	}
+	detachable := false
+	if p.detaches() {
+		if detachable, err = d.stopForDetach(ctx, s, m); err != nil {
+			return nil, err
+		}
+	}
+	if fip != nil && fip.Managed {
+		if err := d.Client.DetachFloatingIP(ctx, *fip, true); err != nil {
+			return nil, err
+		}
+		m.did(kindFloatingIP, fip.ID)
+		answer["released_floating_ip"] = fip.Address
+	}
+	if detachable {
+		if err := d.detachAll(ctx, s.ID, p.detachPorts, p.detachVolumes, m); err != nil {
+			return nil, &devstack.Error{Code: devstack.CodeTimeout, Message: "the server was not deleted, a detach did not finish: " + describeMessage(err)}
+		}
+	} else if p.detaches() {
+		warnings = append(warnings, "a server in status "+sanitizeLine(s.Status, 20)+" cannot be detached from: its ports and volumes are released by deleting it")
+	}
+	return warnings, nil
+}
+
+// removeAfter removes what was made for a server which has been deleted.
+func (d Deps) removeAfter(ctx context.Context, o deleteOptions, s *devstack.Server, p *deletion, answer map[string]any, m *mutation) (warnings []string) {
+	if (!o.keepPorts && len(p.ownPorts) > 0) || (!o.keepVolumes && len(p.ownVolumes) > 0) {
+		if err := d.waitGone(ctx, s.ID); err != nil {
+			warnings = append(warnings, describeMessage(err))
+		}
+		warnings = append(warnings, d.removeOwned(ctx, o, p.ownPorts, p.ownVolumes, answer, m)...)
+	}
+	if o.deleteKey && s.KeyName != "" {
+		warnings = append(warnings, d.deleteServerKey(ctx, s, answer, m)...)
+	}
+	return warnings
+}
+
 func (d Deps) deleteServer(ctx context.Context, req mcp.CallToolRequest, m *mutation) (*mcp.CallToolResult, error) {
 	args := argsOf(req)
 	o, err := d.parseDelete(args)
@@ -207,77 +307,21 @@ func (d Deps) deleteServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 	if err := d.Policy.Confirm(o.confirm, s.Name); err != nil {
 		return fail(ctx, err), nil
 	}
-	defer d.locks.lock("server:" + s.Name)()
+	defer d.locks.lock(serverLock + s.Name)()
 
-	attached, err := d.Client.ServerVolumes(ctx, s.ID)
+	p, err := d.planDelete(ctx, o, s)
 	if err != nil {
 		return fail(ctx, err), nil
-	}
-	ownPorts, ownVolumes, err := d.owned(ctx, s.Name, s.ID, attached)
-	if err != nil {
-		return fail(ctx, err), nil
-	}
-	// released: what was there before the server; detach: that and what is kept
-	releasedPorts, releasedVolumes := metadataIDs(*s, portsMetadata), metadataIDs(*s, volumesMetadata)
-	bound, err := d.Client.ServerPorts(ctx, s.ID)
-	if err != nil {
-		return fail(ctx, err), nil
-	}
-	var detachPorts, detachVolumes []string
-	for _, p := range bound {
-		if slices.Contains(releasedPorts, p.ID) || (o.keepPorts && d.ownPort(p, s.Name)) {
-			detachPorts = append(detachPorts, p.ID)
-		}
-	}
-	for _, a := range attached {
-		kept := o.keepVolumes && slices.ContainsFunc(ownVolumes, func(v devstack.Volume) bool { return v.ID == a.VolumeID })
-		if kept || slices.Contains(releasedVolumes, a.VolumeID) {
-			detachVolumes = append(detachVolumes, a.VolumeID)
-		}
 	}
 	if o.dryRun {
-		would := map[string]any{"server": s.Name, "id": s.ID}
-		setList(would, "detach_first_ports", detachPorts)
-		setList(would, "detach_first_volumes", detachVolumes)
-		if !o.keepPorts {
-			setList(would, "ports", portIDs(ownPorts))
-		}
-		if !o.keepVolumes {
-			setList(would, "volumes", volumeIDs(ownVolumes))
-		}
-		return ok(ctx, map[string]any{"dry_run": true, "would_delete": would})
-	}
-
-	// the floating IP is found through the ports: look before detaching them
-	var fip *devstack.FloatingIP
-	if o.releaseFloating && d.Policy.Enabled(config.FeatureServerFloatingIP) {
-		if fip, err = d.Client.ServerFloatingIP(ctx, s.ID); err != nil {
-			return fail(ctx, err), nil
-		}
-	}
-	detachable := false
-	if len(detachPorts)+len(detachVolumes) > 0 {
-		if detachable, err = d.stopForDetach(ctx, s, m); err != nil {
-			return fail(ctx, err), nil
-		}
+		return ok(ctx, p.would(o, s))
 	}
 	answer := map[string]any{"id": s.ID, "name": s.Name}
-	var warnings []string
-	if fip != nil && fip.Managed {
-		if err := d.Client.DetachFloatingIP(ctx, *fip, true); err != nil {
-			return fail(ctx, err), nil
-		}
-		m.did("floating-ip", fip.ID)
-		answer["released_floating_ip"] = fip.Address
+	warnings, err := d.releaseFirst(ctx, o, s, p, answer, m)
+	if err != nil {
+		return fail(ctx, err), nil
 	}
-	if detachable {
-		if err := d.detachAll(ctx, s.ID, detachPorts, detachVolumes, m); err != nil {
-			return fail(ctx, &devstack.Error{Code: devstack.CodeTimeout, Message: "the server was not deleted, a detach did not finish: " + describeMessage(err)}), nil
-		}
-	} else if len(detachPorts)+len(detachVolumes) > 0 {
-		warnings = append(warnings, "a server in status "+sanitizeLine(s.Status, 20)+" cannot be detached from: its ports and volumes are released by deleting it")
-	}
-	if err := d.keepOwned(ctx, o, ownPorts, ownVolumes, answer, m); err != nil {
+	if err := d.keepOwned(ctx, o, p.ownPorts, p.ownVolumes, answer, m); err != nil {
 		return fail(ctx, err), nil
 	}
 	if err := d.Client.DeleteServer(ctx, s.ID); err != nil {
@@ -285,17 +329,9 @@ func (d Deps) deleteServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 	}
 	m.did("server", s.ID)
 	answer["deleted"] = true
-	setList(answer, "released_ports", releasedPorts)
-	setList(answer, "released_volumes", releasedVolumes)
-	if (!o.keepPorts && len(ownPorts) > 0) || (!o.keepVolumes && len(ownVolumes) > 0) {
-		if err := d.waitGone(ctx, s.ID); err != nil {
-			warnings = append(warnings, describeMessage(err))
-		}
-		warnings = append(warnings, d.removeOwned(ctx, o, ownPorts, ownVolumes, answer, m)...)
-	}
-	if o.deleteKey && s.KeyName != "" {
-		warnings = append(warnings, d.deleteServerKey(ctx, s, answer, m)...)
-	}
+	setList(answer, "released_ports", p.releasedPorts)
+	setList(answer, "released_volumes", p.releasedVolumes)
+	warnings = append(warnings, d.removeAfter(ctx, o, s, p, answer, m)...)
 	if len(warnings) > 0 {
 		answer["warnings"] = warnings
 	}
@@ -314,7 +350,7 @@ func (d Deps) deleteLeftovers(ctx context.Context, args arguments, o deleteOptio
 	if err != nil {
 		return ok(ctx, absent) // not a name this server could have given
 	}
-	defer d.locks.lock("server:" + name)()
+	defer d.locks.lock(serverLock + name)()
 	ports, volumes, err := d.owned(ctx, name, "", nil)
 	if err != nil {
 		return fail(ctx, err), nil

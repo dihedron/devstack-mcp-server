@@ -28,7 +28,9 @@ var (
 // validated.
 type inventoryHost struct {
 	alias, address, user, keyFile string
-	mounts                        []string
+	// fixed is the address the other servers reach this one at.
+	fixed  string
+	mounts []string
 }
 
 type skippedHost struct {
@@ -106,7 +108,7 @@ func (d Deps) inventoryHost(s devstack.Server, advertisedUser string) (inventory
 	if address == "" {
 		return inventoryHost{}, "no usable address"
 	}
-	host := inventoryHost{alias: s.Name, address: address, user: d.sshUser(s.ImageName, advertisedUser), mounts: mountPaths(s)}
+	host := inventoryHost{alias: s.Name, address: address, fixed: fixedAddress(s), user: d.sshUser(s.ImageName, advertisedUser), mounts: mountPaths(s)}
 	if keys.ValidateName(s.KeyName) == nil {
 		path := filepath.Join(d.Config.Defaults.KeyDirectory, s.KeyName)
 		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && safePath.MatchString(path) {
@@ -114,6 +116,16 @@ func (d Deps) inventoryHost(s devstack.Server, advertisedUser string) (inventory
 		}
 	}
 	return host, ""
+}
+
+// fixedAddress is the first fixed address of a server that parses, or "".
+func fixedAddress(s devstack.Server) string {
+	for _, a := range s.Addresses {
+		if parsed, err := netip.ParseAddr(a.Addr); err == nil && !a.Floating {
+			return parsed.String()
+		}
+	}
+	return ""
 }
 
 // renderInventory writes the inventory. YAML goes through the YAML encoder; the
@@ -129,6 +141,9 @@ func renderINI(hosts []inventoryHost) string {
 	var b strings.Builder
 	for _, h := range hosts {
 		fmt.Fprintf(&b, "%s ansible_host=%s", h.alias, h.address)
+		if h.fixed != "" {
+			fmt.Fprintf(&b, " mcp_fixed_ip=%s", h.fixed)
+		}
 		if h.user != "" {
 			fmt.Fprintf(&b, " ansible_user=%s", h.user)
 		}
@@ -148,6 +163,9 @@ func renderYAML(hosts []inventoryHost) (string, error) {
 	entries := map[string]map[string]any{}
 	for _, h := range hosts {
 		vars := map[string]any{"ansible_host": h.address}
+		if h.fixed != "" {
+			vars["mcp_fixed_ip"] = h.fixed
+		}
 		if h.user != "" {
 			vars["ansible_user"] = h.user
 		}

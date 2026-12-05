@@ -4,7 +4,6 @@ package devstack
 
 import (
 	"context"
-	"slices"
 
 	"github.com/gophercloud/gophercloud/v2"
 	"github.com/gophercloud/gophercloud/v2/openstack/blockstorage/v3/volumes"
@@ -12,7 +11,6 @@ import (
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/servers"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/volumeattach"
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/extensions/attributestags"
-	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/extensions/security/groups"
 	"github.com/gophercloud/gophercloud/v2/openstack/networking/v2/ports"
 )
 
@@ -87,27 +85,6 @@ func (c *Client) ChangePortTags(ctx context.Context, id string, add, remove []st
 		}
 	}
 	return nil
-}
-
-// SecurityGroupID returns the id of the security group of this name, or "".
-func (c *Client) SecurityGroupID(ctx context.Context, name string) (string, error) {
-	sc, err := c.network(ctx)
-	if err != nil {
-		return "", err
-	}
-	pages, err := groups.List(sc, groups.ListOpts{Name: name}).AllPages(ctx)
-	if err != nil {
-		return "", c.classify(ctx, "listing the security groups", err)
-	}
-	found, err := groups.ExtractGroups(pages)
-	if err != nil {
-		return "", c.classify(ctx, "reading the security groups", err)
-	}
-	i := slices.IndexFunc(found, func(g groups.SecGroup) bool { return g.Name == name })
-	if i < 0 {
-		return "", nil
-	}
-	return found[i].ID, nil
 }
 
 // CreateVolume asks Cinder for an empty volume, which is still being created

@@ -17,6 +17,7 @@ import (
 const (
 	portsMetadata   = policy.ReservedMetadataPrefix + "ports"
 	volumesMetadata = policy.ReservedMetadataPrefix + "volumes"
+	groupsMetadata  = policy.ReservedMetadataPrefix + "groups"
 )
 
 // stringList reads an argument that is a list of strings.

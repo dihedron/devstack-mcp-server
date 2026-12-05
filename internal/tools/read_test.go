@@ -311,7 +311,7 @@ func TestAnsibleInventory(t *testing.T) {
 	}
 
 	ini := e.ok("get_ansible_inventory", map[string]any{"format": "ini"}).JSON["inventory"].(string)
-	want := "mcp-build-1 ansible_host=203.0.113.25 ansible_user=ubuntu ansible_ssh_private_key_file=" + keyPath
+	want := "mcp-build-1 ansible_host=203.0.113.25 mcp_fixed_ip=10.0.0.17 ansible_user=ubuntu ansible_ssh_private_key_file=" + keyPath
 	if strings.TrimSpace(ini) != want {
 		t.Errorf("ini:\n%s\nwant:\n%s", ini, want)
 	}

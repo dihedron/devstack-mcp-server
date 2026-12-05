@@ -1,0 +1,14 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Small web application reading from PostgreSQL
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=webapp
+EnvironmentFile=/etc/webapp.env
+ExecStart=/usr/bin/python3 /opt/webapp/app.py
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

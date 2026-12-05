@@ -39,8 +39,8 @@ func (d Deps) serverTools() []entry {
 		mcp.WithString("flavor", mcp.Description("The name of the flavor (default from the policy file).")),
 		mcp.WithString("network", mcp.Description("The name of the network (default from the policy file).")),
 		mcp.WithObject("key", mcp.Required(), mcp.Description(`How you will log in. Exactly one of {"existing": "<key pair name>"}, {"import": {"name": "...", "public_key": "ssh-ed25519 ..."}} or {"generate": {"name": "...", "type": "ed25519"}}.`)),
-		mcp.WithString("security_group", mcp.Description("An existing security group to use as it is. Without it, the policy's SSH group is created if needed and opened to the allowed sources.")),
-		mcp.WithString("ssh_source_cidr", mcp.Description("Open SSH to this CIDR only (inside the policy's allowed sources). Not with security_group.")),
+		mcp.WithArray("security_groups", mcp.WithStringItems(), mcp.Description("Up to 5 security groups for the new port, besides the SSH group it always gets: groups made with create_security_group or allowed by the policy (see list_security_groups).")),
+		mcp.WithString("ssh_source_cidr", mcp.Description("Open SSH to this CIDR only (inside the policy's allowed sources).")),
 		mcp.WithBoolean("floating_ip", mcp.Description("Give the server a floating IP (needs the policy's permission and wait).")),
 		mcp.WithNumber("volume_gb", mcp.Description("Boot from a new volume of this many GB, deleted with the server.")),
 		mcp.WithString("user_data", mcp.Description("cloud-init user data; refused unless the policy allows it.")),
@@ -101,16 +101,18 @@ type createPlan struct {
 	// volumes are all the data disks, existing and new, in order.
 	volumes []volumeSpec
 	// freshNIC says that a new port is made, on network.
-	freshNIC      bool
-	key           keyPlan
-	group         string
-	explicitGroup bool
-	sources       []netip.Prefix
-	floating      bool
-	volumeGB      int
-	userData      string
-	metadata      map[string]string
-	wait, dry     bool
+	freshNIC bool
+	key      keyPlan
+	// sshGroup is the policy's SSH group, empty if no new port is made; groups
+	// are the others the agent named for it.
+	sshGroup  string
+	groups    []string
+	sources   []netip.Prefix
+	floating  bool
+	volumeGB  int
+	userData  string
+	metadata  map[string]string
+	wait, dry bool
 }
 
 // defaultOr is the agent's value, else the configured default.
@@ -127,7 +129,7 @@ func defaultOr(given, def, what, setting string) (string, error) {
 // parseCreate reads and checks the arguments against the policy, without
 // touching the cloud.
 func (d Deps) parseCreate(args arguments) (*createPlan, error) {
-	if err := args.only("name", "image", "flavor", "network", "key", "security_group", "ssh_source_cidr", "floating_ip", "volume_gb", "user_data", "tags", "ports", "volumes", "wait", "dry_run"); err != nil {
+	if err := args.only("name", "image", "flavor", "network", "key", "security_groups", "ssh_source_cidr", "floating_ip", "volume_gb", "user_data", "tags", "ports", "volumes", "wait", "dry_run"); err != nil {
 		return nil, err
 	}
 	var plan createPlan
@@ -203,33 +205,33 @@ func (d Deps) parseLogin(args arguments, plan *createPlan) (err error) {
 	return err
 }
 
-// parseAccess reads which security group the new port gets and from where SSH
+// parseAccess reads which security groups the new port gets and from where SSH
 // is opened.
-func (d Deps) parseAccess(args arguments, plan *createPlan) error {
-	group, err := args.text("security_group", false)
-	if err != nil {
+func (d Deps) parseAccess(args arguments, plan *createPlan) (err error) {
+	if plan.groups, err = args.stringList("security_groups"); err != nil {
 		return err
+	}
+	if len(plan.groups) > maxServerGroups {
+		return invalidArgf("a server gets at most %d security groups", maxServerGroups)
 	}
 	cidr, err := args.text("ssh_source_cidr", false)
 	if err != nil {
 		return err
 	}
-	switch {
-	case group != "" && cidr != "":
-		return invalidArgf("ssh_source_cidr opens the policy's SSH group: it cannot be combined with security_group, which is used as it is")
-	case group != "":
-		plan.group, plan.explicitGroup = group, plan.freshNIC
-	case !plan.freshNIC:
+	if !plan.freshNIC {
 		// only existing ports: their security groups are theirs, none is made
+		if len(plan.groups) > 0 {
+			return invalidArgf("security_groups apply to a new port: the existing ports keep their own (give 'network' for a new one)")
+		}
 		if cidr != "" {
 			_, err = d.Policy.SSHSource(cidr)
 		}
-	default:
-		if plan.group = d.Config.Defaults.SecurityGroup; plan.group == "" {
-			return invalidArgf("no security_group was given and none is configured (defaults.security_group)")
-		}
-		plan.sources, err = d.sshSources(cidr)
+		return err
 	}
+	if plan.sshGroup = d.Config.Defaults.SecurityGroup; plan.sshGroup == "" {
+		return invalidArgf("no SSH security group is configured (defaults.security_group)")
+	}
+	plan.sources, err = d.sshSources(cidr)
 	return err
 }
 
@@ -412,6 +414,8 @@ type resolved struct {
 	volumes  []devstack.Volume
 	networks []devstack.Network
 	keyName  string
+	// groupIDs and groupNames are the groups named for the new port.
+	groupIDs, groupNames []string
 	// ownSizes are the sizes of the volumes made for existing.
 	ownSizes []int
 	// existing is the managed server that already has the name and the spec.
@@ -517,17 +521,8 @@ func (d Deps) resolveAttachments(ctx context.Context, plan *createPlan, res *res
 			return notFoundf("the floating IP network %s does not exist or is not external", sanitizeLine(name, 60))
 		}
 	}
-	if !plan.explicitGroup {
-		return nil
-	}
-	exists, err := d.Client.SecurityGroupExists(ctx, plan.group)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return notFoundf("no security group is named %s", sanitizeLine(plan.group, 60))
-	}
-	return nil
+	res.groupIDs, res.groupNames, err = d.attachableGroups(ctx, plan.groups)
+	return err
 }
 
 // resolveKeyName is the name of the key pair in the cloud: an existing one may
@@ -663,6 +658,9 @@ func (d Deps) sameSpec(s devstack.Server, plan *createPlan, res *resolved) bool 
 	if !slices.Equal(res.ownSizes, newSizes(plan)) || !slices.Equal(mounts, mountPaths(s)) {
 		return false
 	}
+	if plan.freshNIC && idList(res.groupIDs) != idList(metadataIDs(s, groupsMetadata)) {
+		return false
+	}
 	if s.ImageID != "" && s.ImageName != plan.image {
 		return false
 	}
@@ -715,7 +713,7 @@ func (d Deps) createServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 	if plan.dry {
 		return ok(ctx, map[string]any{"dry_run": true, "would_create": map[string]any{
 			"server": plan.name, "image": plan.image, "flavor": plan.flavor, "network": plan.network,
-			"key": map[string]any{"mode": plan.key.mode, "name": res.keyName}, "security_group": plan.group,
+			"key": map[string]any{"mode": plan.key.mode, "name": res.keyName}, "ssh_group": plan.sshGroup, "security_groups": res.groupNames,
 			"floating_ip": plan.floating, "volume_gb": plan.volumeGB,
 			"existing_ports": portIDs(res.ports), "existing_volumes": volumeIDs(res.volumes), "new_volumes_gb": newSizes(plan), "new_port": plan.freshNIC,
 		}, "verdict": "allowed by the policy and the quotas"})
@@ -767,11 +765,11 @@ func (c *creation) run(ctx context.Context) (*mcp.CallToolResult, error) {
 	if err != nil {
 		return c.rollback(ctx, err), nil
 	}
-	groupID, err := c.securityGroup(ctx)
+	groupIDs, err := c.securityGroups(ctx)
 	if err != nil {
 		return c.rollback(ctx, err), nil
 	}
-	portList, err := c.port(ctx, groupID)
+	portList, err := c.port(ctx, groupIDs)
 	if err != nil {
 		return c.rollback(ctx, err), nil
 	}
@@ -843,44 +841,43 @@ func (c *creation) keyPair(ctx context.Context) (keyReport, error) {
 	return c.d.existingKey(c.plan, name), nil
 }
 
-// securityGroup is the id of the group of the new port: only a new port has a
-// use for one.
-func (c *creation) securityGroup(ctx context.Context) (string, error) {
-	if c.plan.explicitGroup {
-		return c.d.Client.SecurityGroupID(ctx, c.plan.group)
-	}
+// securityGroups are the ids of the groups of the new port, the SSH group
+// among them: only a new port has a use for any.
+func (c *creation) securityGroups(ctx context.Context) ([]string, error) {
 	if !c.plan.freshNIC {
-		return "", nil
+		return nil, nil
 	}
 	c.report("preparing the SSH security group")
-	access, err := c.d.Client.EnsureSSHAccess(ctx, c.plan.group, c.plan.sources)
+	access, err := c.d.Client.EnsureSSHAccess(ctx, c.plan.sshGroup, c.plan.sources)
 	if access != nil && (access.GroupCreated || len(access.RuleIDs) > 0) {
 		if access.GroupCreated {
-			c.m.did("security-group", access.GroupID)
+			c.m.did(kindSecurityGroup, access.GroupID)
 		}
 		for _, id := range access.RuleIDs {
-			c.m.did("security-group-rule", id)
+			c.m.did(kindRule, id)
 		}
-		c.undo("SSH access in security group "+c.plan.group, func(rctx context.Context) error { return c.d.Client.RemoveSSHAccess(rctx, access) })
+		c.undo("SSH access in security group "+c.plan.sshGroup, func(rctx context.Context) error { return c.d.Client.RemoveSSHAccess(rctx, access) })
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return access.GroupID, nil
+	ids := append([]string{access.GroupID}, c.res.groupIDs...)
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
 }
 
 // The port and the volumes made for the server are created here and not by
 // Nova, so that they can be kept, which Nova's own cannot.
 
 // port returns the ports of the server: the existing ones and the new one.
-func (c *creation) port(ctx context.Context, groupID string) ([]string, error) {
+func (c *creation) port(ctx context.Context, groupIDs []string) ([]string, error) {
 	list := portIDs(c.res.ports)
 	if !c.plan.freshNIC {
 		return list, nil
 	}
 	c.report("creating the port")
 	port, err := c.d.Client.CreatePort(ctx, devstack.CreatePortOptions{
-		Name: c.plan.name + "-nic0", NetworkID: c.res.network.ID, SecurityGroupIDs: []string{groupID},
+		Name: c.plan.name + "-nic0", NetworkID: c.res.network.ID, SecurityGroupIDs: groupIDs,
 		Tags: portTags(map[string]string{ownerKey: c.plan.name}),
 	})
 	if port != nil {
@@ -935,6 +932,9 @@ func serverMetadata(plan *createPlan, res *resolved, mounts []cloudinit.Mount) m
 	}
 	if len(res.volumes) > 0 {
 		metadata[volumesMetadata] = idList(volumeIDs(res.volumes))
+	}
+	if len(res.groupIDs) > 0 {
+		metadata[groupsMetadata] = idList(res.groupIDs)
 	}
 	for i, mount := range mounts {
 		metadata[fmt.Sprint(mountMetadata, i)] = mount.VolumeID + ":" + mount.Path
@@ -1063,7 +1063,7 @@ func (d Deps) createdAnswer(ctx context.Context, s devstack.Server, res *resolve
 	}
 	warnings = append(warnings, more...)
 	if len(res.ports) > 0 {
-		warnings = append(warnings, "the existing ports are attached as they are: their security groups and addresses are not changed by this server, so security_group and ssh_source_cidr do not apply to them")
+		warnings = append(warnings, "the existing ports are attached as they are: their security groups and addresses are not changed by this server, so security_groups and ssh_source_cidr do not apply to them")
 	}
 	if len(mountsOf(s)) > 0 {
 		warnings = append(warnings, "the volumes are mounted by cloud-init at first boot: ACTIVE does not mean mounted; get_console_log shows the outcome")

@@ -105,6 +105,10 @@ func TestCreateServerOnExistingPortsAndVolumes(t *testing.T) {
 		if n := len(e.fake.Ports()); n != 4 {
 			t.Errorf("no new port was made: %d ports", n)
 		}
+		res = e.call("create_server", map[string]any{"name": "grouped", "key": existingKey(), "ports": []any{"pt-free-1"}, "security_groups": []any{"any"}})
+		if res.errorCode() != "invalid_argument" || !strings.Contains(res.Text, "security_groups") {
+			t.Errorf("security_groups without a new port must be refused: %s", res.Text)
+		}
 	})
 	t.Run("an existing volume only, by name", func(t *testing.T) {
 		e := newExistingEnv(t, nil)

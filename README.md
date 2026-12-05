@@ -6,7 +6,7 @@
 
 An [MCP](https://modelcontextprotocol.io) server that lets an AI agent create and manage virtual machines on one project of a DevStack (OpenStack) cloud, within limits set by the operator: it creates VMs and either generates a key pair or injects an existing public key, so that you can connect to them with SSH, Ansible or any other tool.
 
-**Status:** version 0.1.0 (pre-1.0: no backward compatibility is kept between releases). The full documentation is the Manual (PDF, attached to each release; sources in [docs/manual](docs/manual)); the design is in [.specs/devstack-mcp-server.md](.specs/devstack-mcp-server.md).
+**Status:** version 0.2.0 (pre-1.0: no backward compatibility is kept between releases). The full documentation is the Manual (PDF, attached to each release; sources in [docs/manual](docs/manual)); the design is in [.specs/devstack-mcp-server.md](.specs/devstack-mcp-server.md).
 
 ## Disclaimer
 
@@ -17,6 +17,7 @@ This is a personal project, meant to ease the integration of development tools a
 - lists images, flavours, networks, key pairs, servers, quotas, ports and volumes;
 - creates a VM with a way in (an existing key pair, an imported public key, or a key pair generated locally: the private key goes to a `0600` file and is never returned), optionally on pre-existing ports, with new or pre-existing data volumes mounted at chosen directories;
 - starts, stops, reboots, pauses, shelves and deletes the VMs it created (keeping their ports or volumes if asked), manages floating IPs, and renders an Ansible inventory;
+- creates security groups and opens, within the policy, the ports a test needs, also from one machine to another;
 - creates, deletes, tags, attaches and detaches network ports (also on provider networks) and data volumes;
 - switches each feature on or off in a configuration file, which on a shared machine the agent cannot read, and can take its credentials from OpenBao with its SPIFFE identity;
 - obeys an operator policy (allow-lists, limits, SSH sources, rate limit), rolls back what a failed call created, and audits every change.
@@ -75,6 +76,8 @@ test/lab/lab.sh stop    # keep it for later; "start" resumes, "down" removes it
 ```
 
 `test/lab/lab.sh patroni up` preallocates three ports and three volumes for an agent to build a PostgreSQL + Patroni cluster on; `patroni down` removes the cluster and them ([spec](.specs/devstack-mcp-server-lab-patroni.md)). `test/lab/patroni/` holds the instruction given to the agent, and the playbook and inventory it produced; rerun it from that directory with `ansible-playbook -i inventory.yml playbook.yml`. The cluster has no TLS and is not fit for production. Remove it before `lab.sh test`: its VMs use up the policy's limits.
+
+`test/lab/secgroups/` holds the instruction given to an agent to set up a web VM and a PostgreSQL VM with their own security groups, and the playbook and inventory it produced ([spec](.specs/devstack-mcp-server-security-groups.md)). Its VMs were removed after the run: create them again and put their addresses in `inventory.yml` before rerunning it.
 
 ## Known Vulnerabilities
 

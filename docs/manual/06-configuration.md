@@ -12,7 +12,7 @@ The policy file is strict: unknown keys, a default outside its allow-list, a `ke
 | `defaults.image` | none | the image used when the agent omits it |
 | `defaults.flavor` | none | the flavour used when the agent omits it |
 | `defaults.network` | none | the network used when the agent omits it |
-| `defaults.security_group` | none | the group ensured with the TCP/22 rules |
+| `defaults.security_group` | none | the SSH group: ensured with the TCP/22 rules and given to every new port |
 | `defaults.availability_zone` | none | the availability zone |
 | `defaults.floating_ip_network` | none | the network floating IPs come from; empty means none unless asked |
 | `defaults.key_directory` | `~/.local/share/devstack-mcp-server/keys` | where generated private keys are written, mode `0700` |
@@ -36,7 +36,11 @@ The policy file is strict: unknown keys, a default outside its allow-list, a `ke
 | `policy.max_volumes` | 10 | data volumes the server created |
 | `policy.max_ports` | 10 | ports the server created |
 | `policy.allowed_volume_types` | default type only | types a new volume may have |
-| `policy.allowed_security_groups` | the configured group | security groups a new port may have |
+| `policy.allowed_security_groups` | none | existing groups a new server or port may have, besides the SSH group and those the server created |
+| `policy.allowed_ingress_ports` | none | what a rule may open: `8080`, `8000-8999`, `udp/53`, `icmp`; a port without a protocol is TCP; empty allows **nothing** |
+| `policy.ingress_source_cidrs` | none | the CIDRs a rule may be opened to; empty means only other groups of the server |
+| `policy.max_security_groups` | 10 | groups the server created |
+| `policy.max_rules_per_group` | 20 | ingress rules of one of them |
 | `policy.allowed_fixed_ip_ranges` | none | CIDRs a chosen address must be in |
 | `policy.allowed_mount_prefixes` | `/data`, `/mnt`, `/srv` | guest directories volumes may be mounted under |
 | `policy.allowed_public_key_dirs` | none | directories, besides the key directory, public key files may be read from |
@@ -159,3 +163,4 @@ Keys pasted into `jwt_validation_pubkeys` must be updated whenever SPIRE rotates
 
 Finally, run `devstack-mcp-server cloud check` as each user: it shows the SPIFFE ID, the secret path and whether login and read succeeded.
 
+The security group features are `security_group.create`, `security_group.delete`, `security_group.rules` (add and remove rules afterwards) and `ingress.world_open` (allows `0.0.0.0/0` and `::/0` as sources of rules; for port 22 `ssh.world_open` is needed too).

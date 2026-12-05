@@ -14,13 +14,15 @@ import (
 
 // SecurityGroup is a Neutron security group with its rules.
 type SecurityGroup struct {
-	ID, Name string
-	Rules    []SecurityRule
+	ID, Name, Description string
+	Tags                  []string
+	Rules                 []SecurityRule
 }
 
 // SecurityRule is an ingress or egress rule of a security group.
 type SecurityRule struct {
 	ID, Direction, Protocol, RemoteIPPrefix string
+	RemoteGroupID, EtherType                string
 	PortMin, PortMax                        int
 }
 
@@ -361,7 +363,7 @@ func (c *Cloud) serveWrite(w http.ResponseWriter, r *http.Request, body []byte) 
 			badRequest("a security group needs a name")
 			return true
 		}
-		g := SecurityGroup{ID: c.newID(), Name: req.Group.Name}
+		g := SecurityGroup{ID: c.newID(), Name: req.Group.Name, Description: req.Group.Description}
 		c.state.groups = append(c.state.groups, g)
 		reply(http.StatusCreated, map[string]any{"security_group": groupJSON(g)})
 	case r.Method == http.MethodDelete && strings.HasPrefix(path, neutronPrefix+"security-groups/"):
@@ -371,8 +373,24 @@ func (c *Cloud) serveWrite(w http.ResponseWriter, r *http.Request, body []byte) 
 			reply(http.StatusNotFound, map[string]any{"NeutronError": map[string]any{"message": "Security group not found"}})
 			return true
 		}
+		if slices.ContainsFunc(c.state.ports, func(p Port) bool { return slices.Contains(p.SecurityGroups, id) }) {
+			reply(http.StatusConflict, map[string]any{"NeutronError": map[string]any{"message": "Security Group " + id + " in use."}})
+			return true
+		}
 		c.state.groups = slices.Delete(c.state.groups, i, i+1)
 		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodPut && strings.HasPrefix(path, neutronPrefix+"security-groups/") && strings.HasSuffix(path, "/tags"):
+		id := strings.TrimSuffix(strings.TrimPrefix(path, neutronPrefix+"security-groups/"), "/tags")
+		i := slices.IndexFunc(c.state.groups, func(g SecurityGroup) bool { return g.ID == id })
+		var req struct {
+			Tags []string `json:"tags"`
+		}
+		if i < 0 || json.Unmarshal(body, &req) != nil {
+			reply(http.StatusNotFound, map[string]any{"NeutronError": map[string]any{"message": "Security group not found"}})
+			return true
+		}
+		c.state.groups[i].Tags = req.Tags
+		reply(200, map[string]any{"tags": req.Tags})
 	case r.Method == http.MethodPost && path == neutronPrefix+"security-group-rules":
 		var req struct {
 			Rule struct {
@@ -382,6 +400,8 @@ func (c *Cloud) serveWrite(w http.ResponseWriter, r *http.Request, body []byte) 
 				PortMin        int    `json:"port_range_min"`
 				PortMax        int    `json:"port_range_max"`
 				RemoteIPPrefix string `json:"remote_ip_prefix"`
+				RemoteGroupID  string `json:"remote_group_id"`
+				EtherType      string `json:"ethertype"`
 			} `json:"security_group_rule"`
 		}
 		if json.Unmarshal(body, &req) != nil {
@@ -393,7 +413,10 @@ func (c *Cloud) serveWrite(w http.ResponseWriter, r *http.Request, body []byte) 
 			reply(http.StatusNotFound, map[string]any{"NeutronError": map[string]any{"message": "Security group not found"}})
 			return true
 		}
-		rule := SecurityRule{ID: c.newID(), Direction: req.Rule.Direction, Protocol: req.Rule.Protocol, RemoteIPPrefix: req.Rule.RemoteIPPrefix, PortMin: req.Rule.PortMin, PortMax: req.Rule.PortMax}
+		if req.Rule.Protocol == "icmp" && req.Rule.EtherType == "IPv6" {
+			req.Rule.Protocol = "ipv6-icmp" // as Neutron stores it
+		}
+		rule := SecurityRule{ID: c.newID(), Direction: req.Rule.Direction, Protocol: req.Rule.Protocol, RemoteIPPrefix: req.Rule.RemoteIPPrefix, RemoteGroupID: req.Rule.RemoteGroupID, EtherType: req.Rule.EtherType, PortMin: req.Rule.PortMin, PortMax: req.Rule.PortMax}
 		c.state.groups[i].Rules = append(c.state.groups[i].Rules, rule)
 		reply(http.StatusCreated, map[string]any{"security_group_rule": ruleJSON(rule, req.Rule.GroupID)})
 	case r.Method == http.MethodDelete && strings.HasPrefix(path, neutronPrefix+"security-group-rules/"):
@@ -663,11 +686,19 @@ func groupJSON(g SecurityGroup) map[string]any {
 	for _, r := range g.Rules {
 		rules = append(rules, ruleJSON(r, g.ID))
 	}
-	return map[string]any{"id": g.ID, "name": g.Name, "description": "", "security_group_rules": rules, "project_id": "p-1", "tenant_id": "p-1"}
+	tags := g.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	return map[string]any{"id": g.ID, "name": g.Name, "description": g.Description, "tags": tags, "security_group_rules": rules, "project_id": "p-1", "tenant_id": "p-1"}
 }
 
 func ruleJSON(r SecurityRule, groupID string) map[string]any {
-	out := map[string]any{"id": r.ID, "security_group_id": groupID, "direction": r.Direction, "ethertype": "IPv4", "protocol": r.Protocol, "remote_ip_prefix": r.RemoteIPPrefix}
+	etherType := r.EtherType
+	if etherType == "" {
+		etherType = "IPv4"
+	}
+	out := map[string]any{"id": r.ID, "security_group_id": groupID, "direction": r.Direction, "ethertype": etherType, "protocol": r.Protocol, "remote_ip_prefix": r.RemoteIPPrefix, "remote_group_id": r.RemoteGroupID}
 	if r.PortMin != 0 {
 		out["port_range_min"], out["port_range_max"] = r.PortMin, r.PortMax
 	}

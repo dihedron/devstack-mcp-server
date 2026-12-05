@@ -1,0 +1,194 @@
+---
+# PostgreSQL on "db", a small web application on "web" that answers GET /
+# with a row read from the database.
+#
+# The database password is generated on the control host the first time and
+# kept in the git-ignored lab state; it never appears here.
+
+- name: Common settings
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Set shared variables
+      ansible.builtin.set_fact:
+        db_name: appdb
+        db_user: appuser
+        db_host: "{{ hostvars[groups['db'][0]]['mcp_fixed_ip'] }}"
+        web_ip: "{{ hostvars[groups['web'][0]]['mcp_fixed_ip'] }}"
+        app_port: 8080
+        db_password: >-
+          {{ lookup('ansible.builtin.password',
+                    '/data/workspaces/gomods/devstack-mcp-server/test/lab/.state/secgroups-secrets/webdb-db-password',
+                    chars=['ascii_letters', 'digits'], length=32) }}
+      no_log: true
+
+- name: PostgreSQL on db
+  hosts: db
+  become: true
+  force_handlers: true
+  tasks:
+    - name: Install PostgreSQL (acl lets Ansible become the postgres user)
+      ansible.builtin.apt:
+        name:
+          - postgresql
+          - acl
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Find the cluster's configuration directory
+      ansible.builtin.find:
+        paths: /etc/postgresql
+        patterns: postgresql.conf
+        recurse: true
+      register: pg_conf
+
+    - name: Remember it
+      ansible.builtin.set_fact:
+        pg_conf_dir: "{{ pg_conf.files[0].path | dirname }}"
+
+    - name: Listen on localhost and the private address only
+      ansible.builtin.lineinfile:
+        path: "{{ pg_conf_dir }}/postgresql.conf"
+        regexp: '^#?listen_addresses\s*='
+        line: "listen_addresses = 'localhost,{{ db_host }}'"
+      notify: Restart PostgreSQL
+
+    - name: Allow the application user from the web VM only
+      ansible.builtin.lineinfile:
+        path: "{{ pg_conf_dir }}/pg_hba.conf"
+        line: "host    {{ db_name }}    {{ db_user }}    {{ web_ip }}/32    scram-sha-256"
+        insertafter: EOF
+      notify: Restart PostgreSQL
+
+    - name: Create or update the application role
+      ansible.builtin.command:
+        cmd: psql -X -q -v ON_ERROR_STOP=1 -d postgres
+        stdin: |
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{{ db_user }}') THEN
+              CREATE ROLE {{ db_user }} LOGIN;
+            END IF;
+          END $$;
+          ALTER ROLE {{ db_user }} PASSWORD '{{ db_password }}';
+      become_user: postgres
+      changed_when: false
+      no_log: true
+
+    - name: Check whether the database exists
+      ansible.builtin.command:
+        cmd: psql -X -tAc "SELECT 1 FROM pg_database WHERE datname = '{{ db_name }}'"
+      become_user: postgres
+      register: db_exists
+      changed_when: false
+
+    - name: Create the database
+      ansible.builtin.command:
+        cmd: createdb -O {{ db_user }} {{ db_name }}
+      become_user: postgres
+      when: db_exists.stdout != '1'
+
+    - name: Create the table and its row
+      ansible.builtin.command:
+        cmd: psql -X -q -v ON_ERROR_STOP=1 -d {{ db_name }} -tA
+        stdin: |
+          CREATE TABLE IF NOT EXISTS greeting (id integer PRIMARY KEY, message text NOT NULL);
+          ALTER TABLE greeting OWNER TO {{ db_user }};
+          INSERT INTO greeting (id, message) VALUES (1, 'Hello from PostgreSQL on db')
+            ON CONFLICT (id) DO NOTHING
+            RETURNING 'inserted';
+      become_user: postgres
+      register: seed
+      changed_when: "'inserted' in seed.stdout"
+
+  handlers:
+    - name: Restart PostgreSQL
+      ansible.builtin.service:
+        name: postgresql
+        state: restarted
+
+- name: Web application on web
+  hosts: web
+  become: true
+  tasks:
+    - name: Install Python and the PostgreSQL driver
+      ansible.builtin.apt:
+        name:
+          - python3
+          - python3-psycopg2
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create the service user
+      ansible.builtin.user:
+        name: webapp
+        system: true
+        shell: /usr/sbin/nologin
+        create_home: false
+
+    - name: Create the application directory
+      ansible.builtin.file:
+        path: /opt/webapp
+        state: directory
+        mode: "0755"
+
+    - name: Install the application
+      ansible.builtin.template:
+        src: templates/app.py.j2
+        dest: /opt/webapp/app.py
+        mode: "0755"
+      notify: Restart webapp
+
+    - name: Write the database settings
+      ansible.builtin.template:
+        src: templates/webapp.env.j2
+        dest: /etc/webapp.env
+        owner: root
+        group: root
+        mode: "0600"
+      no_log: true
+      notify: Restart webapp
+
+    - name: Install the systemd unit
+      ansible.builtin.template:
+        src: templates/webapp.service.j2
+        dest: /etc/systemd/system/webapp.service
+        mode: "0644"
+      notify: Restart webapp
+
+    - name: Enable and start the service
+      ansible.builtin.systemd_service:
+        name: webapp
+        enabled: true
+        state: started
+        daemon_reload: true
+
+  handlers:
+    - name: Restart webapp
+      ansible.builtin.systemd_service:
+        name: webapp
+        state: restarted
+        daemon_reload: true
+
+- name: Check the application
+  hosts: web
+  gather_facts: false
+  tasks:
+    - name: GET / on the web VM
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ app_port }}/"
+        return_content: true
+      register: page
+      retries: 10
+      delay: 2
+      until: page.status == 200
+
+    - name: Show the answer
+      ansible.builtin.debug:
+        msg: "{{ page.content }}"
+
+    - name: The answer is the row from the database
+      ansible.builtin.assert:
+        that: "'Hello from PostgreSQL on db' in page.content"

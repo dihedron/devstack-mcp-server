@@ -1,6 +1,7 @@
 # devstack-mcp-server: VMs on a DevStack cloud for AI agents
 
 - **Version:** 0.2 (2026-12-05), approved. 0.2 adds the feature map, full server lifecycle, ports, volumes, mounts, tags and vault credentials; what is marked *(0.2)* is **not built yet**
+- **Amended by:** `devstack-mcp-server-security-groups.md` (0.2.0)
 - **Release target:** v0.1.0 (pre-1.0: no backward compatibility is kept between 0.x releases, AGENTS.md rule 8)
 - **Branch:** `main` holds what 0.1 describes; 0.2 is built on `feature/lifecycle-and-vault`
 - **Layout:** mirrors `nexus-iq-mcp` (cmd/, internal/command/<verb>, internal/<service>, internal/tools, pkg/metadata, go.mk build system, goreleaser, CI, docs)
@@ -137,7 +138,7 @@ policy:                        # allow-lists and limits; the switches are in fea
   max_volumes: 10              # (0.2) data volumes this server created
   max_ports: 10                # (0.2) ports this server created
   allowed_volume_types: []     # (0.2) empty: the cloud's default type only
-  allowed_security_groups: []  # (0.2) for new ports; empty: only the configured one
+  allowed_security_groups: []  # existing groups of new servers and ports; see devstack-mcp-server-security-groups.md
   allowed_fixed_ip_ranges: []  # (0.2) CIDRs a chosen address must be in; empty: none may be chosen
   allowed_mount_prefixes: [/data, /mnt, /srv]  # (0.2)
   name_prefix: "mcp-"
@@ -231,7 +232,7 @@ Names are `snake_case` verbs. Every tool carries MCP annotations (`readOnlyHint`
 | `name` | yes | `^[a-z][a-z0-9-]{1,50}$`; `policy.name_prefix` is prepended unless the name already starts with it (a name that is only the prefix is refused), the result at most 63 characters; must be unique among managed servers. Key pair names get the same prefix: Nova key pairs carry no metadata, so the prefix is how the server recognises its own |
 | `image`, `flavor`, `network` | no | defaults from the config; each checked against its allow-list. When `ports` is given, `network` is **not** defaulted: a new port is created only if the agent names a `network` explicitly |
 | `key` | yes | one of `{"existing": "<keypair name>"}`, `{"import": {"name", "public_key"}}`, `{"generate": {"name", "type?"}}`: the three ways of giving the user a way in |
-| `security_group` | no | default from the config; if omitted the server **ensures** the configured group exists with one ingress rule, TCP/22 from `policy.ssh_source_cidrs` |
+| `security_groups` | no | up to 5 groups of the new port, besides the SSH group, which the server **ensures** exists with TCP/22 from `policy.ssh_source_cidrs` (`devstack-mcp-server-security-groups.md`) |
 | `ssh_source_cidr` | no | must be within `policy.ssh_source_cidrs` (or world-open if the operator allows it) |
 | `floating_ip` | no | bool; needs `server.floating_ip` and a `floating_ip_network` |
 | `volume_gb` | no | boot volume size, within `max_volume_gb`; the boot volume always goes with the server |
@@ -241,7 +242,7 @@ Names are `snake_case` verbs. Every tool carries MCP annotations (`readOnlyHint`
 | `tags` | no | *(0.2)* up to 10 string pairs, see 5.6 |
 | `wait` | no | default true: poll until `ACTIVE` or `ERROR`, up to `max_wait_seconds`, sending MCP progress notifications; false returns at once with `BUILD` |
 
-Behaviour: validate everything against policy and quotas (counting managed usage and the cloud's limits) **before** the first mutating API call; then key pair, security group, server, floating IP, in that order. If any step fails after a resource was created, the ones created by *this call* are rolled back and the error says which (T-9). As built: `security_group` names an existing group that is used as it is and never edited (it cannot be combined with `ssh_source_cidr`); without it the configured group is created if missing and gets one TCP/22 ingress rule per allowed source (or the one `ssh_source_cidr`), adding only the rules that are missing, so rollback removes only what this call added. `key.existing` is looked up by the name given, then with the policy's prefix. `floating_ip` needs `wait` (the address goes on the server's port, which exists once the server is built); the answer gives the allocated address even while Nova does not list it yet (found by the lab); the floating IP is tagged in its description as this server's, and only tagged addresses are ever released. If the wait reaches `max_wait_seconds` the server is **not** rolled back: the call succeeds with `status: BUILD` and a warning, and the server stays visible to `list_servers`; a cancelled call likewise leaves the server and says so. A server that goes to `ERROR` rolls everything back, and the error carries the cloud's fault text under the label "untrusted". Rollback runs on a context of its own, so a cancelled call still cleans up; anything that could not be undone is named in the error ("remove by hand"). Name reuse: if a managed server of that name exists with the same image, flavor, network and key, the call returns it with `already_existed: true` (idempotent); with different parameters it fails `conflict`.
+Behaviour: validate everything against policy and quotas (counting managed usage and the cloud's limits) **before** the first mutating API call; then key pair, security group, server, floating IP, in that order. If any step fails after a resource was created, the ones created by *this call* are rolled back and the error says which (T-9). As built: the configured group is created if missing and gets one TCP/22 ingress rule per allowed source (or the one `ssh_source_cidr`), adding only the rules that are missing, so rollback removes only what this call added. `key.existing` is looked up by the name given, then with the policy's prefix. `floating_ip` needs `wait` (the address goes on the server's port, which exists once the server is built); the answer gives the allocated address even while Nova does not list it yet (found by the lab); the floating IP is tagged in its description as this server's, and only tagged addresses are ever released. If the wait reaches `max_wait_seconds` the server is **not** rolled back: the call succeeds with `status: BUILD` and a warning, and the server stays visible to `list_servers`; a cancelled call likewise leaves the server and says so. A server that goes to `ERROR` rolls everything back, and the error carries the cloud's fault text under the label "untrusted". Rollback runs on a context of its own, so a cancelled call still cleans up; anything that could not be undone is named in the error ("remove by hand"). Name reuse: if a managed server of that name exists with the same image, flavor, network and key, the call returns it with `already_existed: true` (idempotent); with different parameters it fails `conflict`.
 
 Returns:
 

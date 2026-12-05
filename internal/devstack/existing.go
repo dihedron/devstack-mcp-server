@@ -16,7 +16,7 @@ func (c *Client) blockStorage(ctx context.Context) (*gophercloud.ServiceClient, 
 }
 
 func toPort(p ports.Port) Port {
-	out := Port{ID: p.ID, Name: p.Name, NetworkID: p.NetworkID, MAC: p.MACAddress, Status: p.Status, DeviceID: p.DeviceID, DeviceOwner: p.DeviceOwner, Tags: p.Tags}
+	out := Port{ID: p.ID, Name: p.Name, NetworkID: p.NetworkID, MAC: p.MACAddress, Status: p.Status, DeviceID: p.DeviceID, DeviceOwner: p.DeviceOwner, Tags: p.Tags, SecurityGroups: p.SecurityGroups}
 	for _, ip := range p.FixedIPs {
 		out.FixedIPs = append(out.FixedIPs, ip.IPAddress)
 	}

@@ -73,7 +73,7 @@ func (d Deps) resourceTools() []entry {
 		mcp.WithString("name", mcp.Required(), mcp.Description("The name: lower case letters, digits and '-'.")),
 		mcp.WithString("network", mcp.Required(), mcp.Description("The name of the network (see list_networks).")),
 		mcp.WithString("fixed_ip", mcp.Description("The address to take, inside the ranges the policy allows. Without it the cloud chooses.")),
-		mcp.WithArray("security_groups", mcp.WithStringItems(), mcp.Description("Security groups the policy allows. Without them, the policy's SSH group.")),
+		mcp.WithArray("security_groups", mcp.WithStringItems(), mcp.Description("Security groups of the port (see list_security_groups), replacing the SSH group: name it too if you want SSH. Without them, the policy's SSH group.")),
 		tags), handler: d.mutate("create_port", d.createPort)})
 	offer(config.FeaturePortDelete, entry{tool: mutatingTool("delete_port",
 		"Deletes a free port this server created. confirm_name must repeat its name. A port that is already gone is a success.", true, true,
@@ -199,13 +199,7 @@ func (d Deps) parsePort(args arguments) (*portPlan, error) {
 	if plan.groups, err = args.stringList("security_groups"); err != nil {
 		return nil, err
 	}
-	def := d.Config.Defaults.SecurityGroup
-	for _, group := range plan.groups {
-		if err := d.Policy.PortSecurityGroup(group, def); err != nil {
-			return nil, err
-		}
-	}
-	if len(plan.groups) == 0 && def != "" {
+	if def := d.Config.Defaults.SecurityGroup; len(plan.groups) == 0 && def != "" {
 		plan.groups, plan.ensureSSH = []string{def}, true
 	}
 	if plan.tags, err = args.strings("tags"); err != nil {
@@ -291,44 +285,36 @@ func (d Deps) samePort(ctx context.Context, plan *portPlan, networkID string) (*
 	if !d.managedPort(p) || p.NetworkID != networkID || (plan.fixedIP.IsValid() && !slices.Contains(p.FixedIPs, plan.fixedIP.String())) {
 		return nil, conflictf("a port named %s already exists (%s) and it is not the one these arguments describe", plan.name, p.ID)
 	}
-	return &p, nil
-}
-
-// portGroups are the ids of the security groups of a new port. A dry run
-// creates no SSH group.
-func (d Deps) portGroups(ctx context.Context, plan *portPlan, dry bool, m *mutation) ([]string, error) {
-	var ids []string
-	for _, group := range plan.groups {
-		if plan.ensureSSH && dry {
-			continue
-		}
-		id, err := d.portGroup(ctx, group, plan.ensureSSH, m)
+	if !plan.ensureSSH && len(plan.groups) > 0 {
+		ids, _, err := d.attachableGroups(ctx, plan.groups)
 		if err != nil {
 			return nil, err
 		}
-		ids = append(ids, id)
+		if !slices.Equal(ids, slices.Sorted(slices.Values(p.SecurityGroups))) {
+			return nil, conflictf("a port named %s already exists (%s) with other security groups", plan.name, p.ID)
+		}
 	}
-	return ids, nil
+	return &p, nil
 }
 
-// portGroup is the id of an existing security group, or of the SSH group, which
-// is made if needed.
-func (d Deps) portGroup(ctx context.Context, group string, ensureSSH bool, m *mutation) (string, error) {
-	if ensureSSH {
-		access, err := d.Client.EnsureSSHAccess(ctx, group, d.Policy.SSHSources())
-		if err != nil {
-			return "", err
-		}
-		if access.GroupCreated {
-			m.did("security-group", access.GroupID)
-		}
-		return access.GroupID, nil
+// portGroups are the ids of the security groups of a new port: the ones named,
+// else the SSH group, which is made if needed (not by a dry run).
+func (d Deps) portGroups(ctx context.Context, plan *portPlan, dry bool, m *mutation) ([]string, error) {
+	if !plan.ensureSSH {
+		ids, _, err := d.attachableGroups(ctx, plan.groups)
+		return ids, err
 	}
-	id, err := d.Client.SecurityGroupID(ctx, group)
-	if err == nil && id == "" {
-		err = notFoundf("no security group is named %s", sanitizeLine(group, 60))
+	if dry {
+		return nil, nil
 	}
-	return id, err
+	access, err := d.Client.EnsureSSHAccess(ctx, plan.groups[0], d.Policy.SSHSources())
+	if err != nil {
+		return nil, err
+	}
+	if access.GroupCreated {
+		m.did(kindSecurityGroup, access.GroupID)
+	}
+	return []string{access.GroupID}, nil
 }
 
 func (d Deps) createPort(ctx context.Context, req mcp.CallToolRequest, m *mutation) (*mcp.CallToolResult, error) {

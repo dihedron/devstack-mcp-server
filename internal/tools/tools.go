@@ -71,6 +71,7 @@ func Register(s *server.MCPServer, d Deps) error {
 	entries = append(entries, d.existingTools()...)
 	entries = append(entries, d.keypairTools()...)
 	entries = append(entries, d.serverTools()...)
+	entries = append(entries, d.securityGroupTools()...)
 	entries = append(entries, append(d.resourceTools(), d.attachTools()...)...)
 	for _, t := range entries {
 		timeout := t.timeout

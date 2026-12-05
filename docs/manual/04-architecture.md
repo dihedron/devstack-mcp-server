@@ -7,7 +7,7 @@
 | Package | Responsibility |
 | :----------------------- | :------------------------------------------- |
 | `cmd/devstack-mcp-server` | the entry point, logging set-up and the go-flags root command |
-| `internal/command` | one package per command: `serve`, `version`, `config`, `cloud` |
+| `internal/command` | one package per command: `serve`, `connect`, `version`, `config`, `cloud` |
 | `internal/config` | strict parsing of both files, permission checks, masking of secrets, the system configuration |
 | `internal/credentials` | the cloud entry from OpenBao with a SPIFFE identity |
 | `internal/cloudinit` | the cloud-init data that mounts volumes |
@@ -43,7 +43,7 @@ Mutating calls for the same resource are serialised by a keyed mutex (server, ke
 
 | Decision | Choice | Reason |
 | :------------- | :---------------------- | :--------------------------------------- |
-| Transport | stdio only | the host starts the process, so there is no listener to defend |
+| Transport | stdio, or as a service a local Unix socket | there is no network listener to defend |
 | Generated private keys | a `0600` file, only path and fingerprint returned | a key in a result lands in transcripts and logs |
 | Cloud-init data | refused unless `server.user_data` | it is code run as root, injected by a model |
 | Ownership | a mark on every created resource | an injected agent cannot delete other machines |

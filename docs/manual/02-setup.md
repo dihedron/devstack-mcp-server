@@ -91,7 +91,7 @@ When that file exists:
 
 The packages create the group `devstack-mcp` and install the binary `root:devstack-mcp`, mode `2755`: the server can read the file, its caller cannot. A binary built or copied by hand has no such protection.
 
-With `credentials.source: vault` (see the configuration reference) register one SPIRE entry per user, with the selectors `unix:uid`, `unix:gid` of `devstack-mcp` and `unix:path` of the binary (the agent needs `discover_workload_path`), and give each identity an OpenBao role and a policy that reads its own secret only. A shell, `curl` or a copy of the binary then gets no identity. This set-up has not yet been tried against a real SPIRE and OpenBao: check on your machine that another program gets no identity before relying on it.
+With `credentials.source: vault` register one SPIRE entry per user, with the selectors `unix:uid`, `unix:gid` of `devstack-mcp` and `unix:path` of the binary, and set up OpenBao as in "Credentials from a vault" in the configuration reference. A shell or another program run by the user then gets no identity: check this on your machine before relying on it.
 
 ## Running as a service
 

@@ -89,7 +89,7 @@ secrets: scanners ## scan the history and the working tree for secrets with gitl
 
 # ACCEPTED_VULNS are the module-level findings that do not fail "make vuln":
 # each is explained under "Known Vulnerabilities" in the README
-ACCEPTED_VULNS := GO-2026-6911
+ACCEPTED_VULNS :=
 
 # govulncheck runs through "go run" so that it is always built with the
 # current toolchain (a binary built with an older Go cannot read newer sources);

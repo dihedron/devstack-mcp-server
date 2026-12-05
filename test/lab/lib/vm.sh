@@ -13,6 +13,15 @@ vm_attr() {
 	devstack:vcpus) echo "$LAB_DEVSTACK_VCPUS" ;;
 	devstack:ram) echo "$LAB_DEVSTACK_RAM_GIB" ;;
 	devstack:disk) echo "$LAB_DEVSTACK_DISK_GIB" ;;
+	# the machine of "lab.sh modes": not in LAB_VMS, it is not snapshot
+	client:host) echo 20 ;;
+	client:vcpus) echo 2 ;;
+	client:ram) echo 4 ;;
+	client:disk) echo 20 ;;
+	rpm:host) echo 21 ;;
+	rpm:vcpus) echo 2 ;;
+	rpm:ram) echo 3 ;;
+	rpm:disk) echo 20 ;;
 	*) die "unknown VM attribute $1:$2" ;;
 	esac
 }
@@ -179,7 +188,7 @@ ensure_vm() {
 	vsh vol-delete --pool "$LAB_POOL" "$disk" >/dev/null 2>&1 || true
 	vsh vol-delete --pool "$LAB_POOL" "$seed" >/dev/null 2>&1 || true
 	vsh vol-create-as "$LAB_POOL" "$disk" "$(vm_attr "$vm" disk)G" --format qcow2 \
-		--backing-vol "$(base_volume)" --backing-vol-format qcow2 >/dev/null
+		--backing-vol "${LAB_BASE_VOLUME:-$(base_volume)}" --backing-vol-format qcow2 >/dev/null
 	upload_volume "$seed" "$(seed_image "$vm")"
 	virt-install --connect qemu:///system --name "$domain" \
 		--memory $(($(vm_attr "$vm" ram) * 1024)) --vcpus "$(vm_attr "$vm" vcpus)" \
@@ -210,7 +219,7 @@ wait_for_vm() {
 
 destroy_all() {
 	local vm domain volume
-	for vm in "${LAB_VMS[@]}"; do
+	for vm in "${LAB_VMS[@]}" client rpm; do
 		domain="$(vm_domain "$vm")"
 		vsh dominfo "$domain" >/dev/null 2>&1 || continue
 		info "destroying VM $vm"

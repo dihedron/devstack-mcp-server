@@ -20,6 +20,8 @@ source "$LAB_DIR/lib/devstack.sh"
 source "$LAB_DIR/lib/snapshot.sh"
 # shellcheck source=lib/patroni.sh
 source "$LAB_DIR/lib/patroni.sh"
+# shellcheck source=lib/modes.sh
+source "$LAB_DIR/lib/modes.sh"
 
 usage() {
 	cat <<USAGE
@@ -39,6 +41,7 @@ commands:
   test [-run REGEX]         run the acceptance tests
   patroni up|down           preallocate, or remove, the Patroni scenario
   service                   test running as a systemd service, in the VM
+  modes up|test [N]|rpm|down   the four installation modes, on a VM of their own
   help                      show this help
 
 Settings are in lab.env, overridden by lab.local.env and by the environment.
@@ -222,6 +225,11 @@ main() {
 		require_state
 		require_started
 		cmd_service
+		;;
+	modes)
+		require_state
+		require_started
+		cmd_modes "$@"
 		;;
 	patroni)
 		require_state

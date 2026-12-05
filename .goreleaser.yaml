@@ -89,6 +89,7 @@ nfpms:
         dst: /usr/lib/systemd/system/devstack-mcp@.service
     scripts:
       postinstall: packaging/postinstall.sh
+      preremove: packaging/preremove.sh
     description: |
       devstack-mcp-server, an MCP server to create and manage virtual machines on a DevStack cloud.
     homepage: "https://github.com/dihedron/devstack-mcp-server"

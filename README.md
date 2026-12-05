@@ -61,6 +61,8 @@ devstack-mcp-server version -v     # build information
 test/lab/lab.sh up      # 20 to 40 minutes the first time
 test/lab/lab.sh test    # acceptance tests
 test/lab/lab.sh service # the systemd service, installed in the VM and removed
+test/lab/lab.sh modes up && test/lab/lab.sh modes test   # the four installation modes on a VM of their own
+test/lab/lab.sh modes rpm       # the .rpm on AlmaLinux with SELinux
 test/lab/lab.sh stop    # keep it for later; "start" resumes, "down" removes it
 ```
 
@@ -68,9 +70,7 @@ test/lab/lab.sh stop    # keep it for later; "start" resumes, "down" removes it
 
 ## Known Vulnerabilities
 
-`make vuln` lists one accepted finding (`ACCEPTED_VULNS` in `custom.mk`) and passes; any other finding fails it.
-
-- **[GO-2026-6911](https://pkg.go.dev/vuln/GO-2026-6911)** (`github.com/mark3labs/mcp-go`, no fix available): the Streamable HTTP client in `client/transport` follows redirects and sends its credentials to the new host. This server uses only the `mcp` and `server` packages, so the vulnerable package is not in the binary. Remove this note when the advisory is fixed.
+None. `make vuln` fails on any finding unless it is listed in `ACCEPTED_VULNS` (`custom.mk`) and explained here.
 
 ## Licence
 

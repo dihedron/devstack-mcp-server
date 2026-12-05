@@ -99,3 +99,63 @@ Only the selected cloud is parsed. Inside `auth` an unknown key is an error, so 
 With `credentials.source: vault` no `clouds.yaml` is read. At the first call to the cloud the server asks the SPIRE Workload API for a JWT-SVID, logs in to OpenBao and reads the secret. The secret holds one cloud entry as in `clouds.yaml`, with `auth_type`, `auth`, `region_name`, `interface` and `verify` only; plain `http://` and `verify: false` are always refused. `{spiffe_id_path}` is the path of the server's SPIFFE ID without the leading `/`.
 
 Credentials, SVID and OpenBao token are kept in memory only. When the cloud refuses the credentials the secret is read once more, so a rotation needs no restart. There is no fallback to a file. **Which identity may read which secret is decided by the OpenBao policy**, never by the server.
+
+### Setting up SPIRE and OpenBao
+
+These steps were tried with SPIRE 1.15.5 and OpenBao 2.7.1. The trust domain here is `example.org`; the server's default secret path is `devstack-mcp/{spiffe_id_path}`.
+
+**SPIRE.** The agent's `unix` workload attestor needs `discover_workload_path = true`. `$AGENT` is the SPIFFE ID of the agent on the machine (`spire-server agent list`). On a machine shared with the agent, create one entry per user:
+
+```bash
+spire-server entry create -parentID "$AGENT" -spiffeID spiffe://example.org/user/alice \
+  -selector unix:uid:"$(id -u alice)" \
+  -selector unix:gid:"$(getent group devstack-mcp | cut -d: -f3)" \
+  -selector unix:path:/usr/bin/devstack-mcp-server
+```
+
+For the server running as a service, create one entry for the service user:
+
+```bash
+spire-server entry create -parentID "$AGENT" -spiffeID spiffe://example.org/service/devstack-mcp \
+  -selector unix:uid:"$(id -u devstack-mcp)" \
+  -selector unix:path:/usr/bin/devstack-mcp-server
+```
+
+**OpenBao.** One JWT role serves every identity, because the configuration names one `role`. What separates the identities is the policy: it is a template, filled from the metadata of the OpenBao entity of each identity. OpenBao refuses a `/` in a value put in a policy path (it answers 400 when the secret is read), so the metadata holds the last segment only.
+
+```bash
+bao secrets enable -path=secret -version=2 kv
+bao auth enable jwt
+# jwt.pem: the public keys that sign SPIRE's JWT-SVIDs. They are the keys with
+# "use": "jwt-svid" in "spire-server bundle show -format spiffe" (JWK), as PEM
+bao write auth/jwt/config jwt_validation_pubkeys=@jwt.pem jwt_supported_algs=ES256,ES384,RS256
+bao write auth/jwt/role/devstack-mcp - <<JSON
+{"role_type": "jwt", "user_claim": "sub", "bound_audiences": ["openbao"],
+ "bound_claims_type": "glob", "bound_claims": {"sub": "spiffe://example.org/*"},
+ "token_policies": ["devstack-mcp"], "token_ttl": "5m"}
+JSON
+bao policy write devstack-mcp - <<'HCL'
+path "secret/data/devstack-mcp/user/{{identity.entity.metadata.user}}" {
+  capabilities = ["read"]
+}
+path "secret/data/devstack-mcp/service/{{identity.entity.metadata.service}}" {
+  capabilities = ["read"]
+}
+HCL
+```
+
+Then, for each identity, an entity, its alias and its secret (for the service use `metadata=service=devstack-mcp` and the path `service/devstack-mcp`):
+
+```bash
+accessor="$(bao auth list -format=json | jq -r '."jwt/".accessor')"
+entity="$(bao write -format=json identity/entity name=user-alice metadata=user=alice | jq -r .data.id)"
+bao write identity/entity-alias name=spiffe://example.org/user/alice canonical_id="$entity" mount_accessor="$accessor"
+bao kv put secret/devstack-mcp/user/alice - <alice-cloud.json
+```
+
+`alice-cloud.json` holds `auth_type`, `auth`, `region_name` and `interface`, as one cloud of `clouds.yaml`.
+
+Keys pasted into `jwt_validation_pubkeys` must be updated whenever SPIRE rotates its JWT signing keys. To avoid that, point OpenBao at SPIRE's OIDC discovery provider (`oidc_discovery_url`); this has not been tried with this server.
+
+Finally, run `devstack-mcp-server cloud check` as each user: it shows the SPIFFE ID, the secret path and whether login and read succeeded.
+

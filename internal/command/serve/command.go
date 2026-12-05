@@ -13,7 +13,6 @@ import (
 	"github.com/dihedron/devstack-mcp-server/internal/keys"
 	"github.com/dihedron/devstack-mcp-server/internal/policy"
 	"github.com/dihedron/devstack-mcp-server/internal/tools"
-	"github.com/dihedron/devstack-mcp-server/pkg/metadata"
 	"github.com/mark3labs/mcp-go/server"
 )
 
@@ -69,8 +68,7 @@ func (cmd *Serve) Execute(args []string) error {
 		}
 	}()
 
-	mcpServer := server.NewMCPServer("DevStack", metadata.Version,
-		server.WithToolCapabilities(false), server.WithRecovery())
+	mcpServer := newMCPServer()
 	if err := tools.Register(mcpServer, tools.Deps{
 		Client: client, Policy: rules, Config: resolved.Config, Cloud: resolved.Cloud.Name, Keys: store, Audit: log, CallerUID: callerUID,
 	}); err != nil {

@@ -113,24 +113,7 @@ func authOptions(cloud *config.Cloud) (gophercloud.AuthOptions, error) {
 	opts := gophercloud.AuthOptions{IdentityEndpoint: a.AuthURL, AllowReauth: true}
 	switch cloud.AuthType {
 	case "", "password", "v3password":
-		if a.UserDomainName == "" && a.UserDomainID == "" {
-			return opts, errors.New("password authentication needs auth.user_domain_name or auth.user_domain_id in clouds.yaml")
-		}
-		if a.ProjectName == "" && a.ProjectID == "" {
-			return opts, errors.New("password authentication needs auth.project_name or auth.project_id in clouds.yaml")
-		}
-		opts.Username, opts.UserID, opts.Password = a.Username, a.UserID, a.Password.Reveal()
-		opts.DomainName, opts.DomainID = a.UserDomainName, a.UserDomainID
-		if a.ProjectID != "" {
-			opts.Scope = &gophercloud.AuthScope{ProjectID: a.ProjectID}
-		} else {
-			// the project's domain is the user's unless clouds.yaml says otherwise
-			scope := &gophercloud.AuthScope{ProjectName: a.ProjectName, DomainName: a.ProjectDomainName, DomainID: a.ProjectDomainID}
-			if scope.DomainName == "" && scope.DomainID == "" {
-				scope.DomainName, scope.DomainID = a.UserDomainName, a.UserDomainID
-			}
-			opts.Scope = scope
-		}
+		return opts, passwordOptions(a, &opts)
 	case "v3applicationcredential":
 		opts.ApplicationCredentialID = a.ApplicationCredentialID
 		opts.ApplicationCredentialName = a.ApplicationCredentialName
@@ -139,10 +122,32 @@ func authOptions(cloud *config.Cloud) (gophercloud.AuthOptions, error) {
 			opts.Username, opts.UserID = a.Username, a.UserID
 			opts.DomainName, opts.DomainID = a.UserDomainName, a.UserDomainID
 		}
-	default:
-		return opts, fmt.Errorf("auth_type %q is not supported", cloud.AuthType)
+		return opts, nil
 	}
-	return opts, nil
+	return opts, fmt.Errorf("auth_type %q is not supported", cloud.AuthType)
+}
+
+// passwordOptions adds the user, the password and the project's scope.
+func passwordOptions(a config.Auth, opts *gophercloud.AuthOptions) error {
+	if a.UserDomainName == "" && a.UserDomainID == "" {
+		return errors.New("password authentication needs auth.user_domain_name or auth.user_domain_id in clouds.yaml")
+	}
+	if a.ProjectName == "" && a.ProjectID == "" {
+		return errors.New("password authentication needs auth.project_name or auth.project_id in clouds.yaml")
+	}
+	opts.Username, opts.UserID, opts.Password = a.Username, a.UserID, a.Password.Reveal()
+	opts.DomainName, opts.DomainID = a.UserDomainName, a.UserDomainID
+	if a.ProjectID != "" {
+		opts.Scope = &gophercloud.AuthScope{ProjectID: a.ProjectID}
+		return nil
+	}
+	// the project's domain is the user's unless clouds.yaml says otherwise
+	scope := &gophercloud.AuthScope{ProjectName: a.ProjectName, DomainName: a.ProjectDomainName, DomainID: a.ProjectDomainID}
+	if scope.DomainName == "" && scope.DomainID == "" {
+		scope.DomainName, scope.DomainID = a.UserDomainName, a.UserDomainID
+	}
+	opts.Scope = scope
+	return nil
 }
 
 // secrets are the values that must never appear in a message: the

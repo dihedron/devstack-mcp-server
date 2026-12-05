@@ -3,11 +3,12 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -185,10 +186,7 @@ func LoadCloud(path, name string, allowInsecure bool) (*Cloud, error) {
 			return nil, err
 		}
 		if i == 0 {
-			for k := range doc.Clouds {
-				known = append(known, k)
-			}
-			sort.Strings(known)
+			known = slices.Sorted(maps.Keys(doc.Clouds))
 		}
 		entry, ok := doc.Clouds[name]
 		if !ok {
@@ -217,31 +215,10 @@ func LoadCloud(path, name string, allowInsecure bool) (*Cloud, error) {
 // safely.
 func (c *Cloud) validate(allowInsecure bool) error {
 	var problems []string
-	if c.Auth.AuthURL == "" {
-		problems = append(problems, "auth.auth_url is required")
-	} else if strings.HasPrefix(c.Auth.AuthURL, "http://") && !allowInsecure {
-		problems = append(problems, "auth.auth_url is plain http: use https, or set allow_insecure_tls in the policy file")
-	} else if !strings.HasPrefix(c.Auth.AuthURL, "https://") && !strings.HasPrefix(c.Auth.AuthURL, "http://") {
-		problems = append(problems, "auth.auth_url must be an http(s) URL")
+	if problem := c.urlProblem(allowInsecure); problem != "" {
+		problems = append(problems, problem)
 	}
-	switch c.AuthType {
-	case "", "password", "v3password":
-		if c.Auth.Username == "" && c.Auth.UserID == "" {
-			problems = append(problems, "auth.username (or user_id) is required")
-		}
-		if c.Auth.Password == "" {
-			problems = append(problems, "auth.password is required (it may be in secure.yaml)")
-		}
-	case "v3applicationcredential":
-		if c.Auth.ApplicationCredentialID == "" && (c.Auth.ApplicationCredentialName == "" || (c.Auth.Username == "" && c.Auth.UserID == "")) {
-			problems = append(problems, "auth.application_credential_id (or name with a user) is required")
-		}
-		if c.Auth.ApplicationCredentialSecret == "" {
-			problems = append(problems, "auth.application_credential_secret is required (it may be in secure.yaml)")
-		}
-	default:
-		problems = append(problems, fmt.Sprintf("auth_type %q is not supported (use password or v3applicationcredential)", c.AuthType))
-	}
+	problems = append(problems, c.authProblems()...)
 	if !c.TLSVerify() && !allowInsecure {
 		problems = append(problems, "verify: false switches off certificate verification: set allow_insecure_tls in the policy file to allow it")
 	}
@@ -249,4 +226,41 @@ func (c *Cloud) validate(allowInsecure bool) error {
 		return errors.New(strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+func (c *Cloud) urlProblem(allowInsecure bool) string {
+	switch url := c.Auth.AuthURL; {
+	case url == "":
+		return "auth.auth_url is required"
+	case strings.HasPrefix(url, "http://") && !allowInsecure:
+		return "auth.auth_url is plain http: use https, or set allow_insecure_tls in the policy file"
+	case !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://"):
+		return "auth.auth_url must be an http(s) URL"
+	}
+	return ""
+}
+
+// authProblems is what the auth type misses.
+func (c *Cloud) authProblems() (problems []string) {
+	a := c.Auth
+	noUser := a.Username == "" && a.UserID == ""
+	switch c.AuthType {
+	case "", "password", "v3password":
+		if noUser {
+			problems = append(problems, "auth.username (or user_id) is required")
+		}
+		if a.Password == "" {
+			problems = append(problems, "auth.password is required (it may be in secure.yaml)")
+		}
+	case "v3applicationcredential":
+		if a.ApplicationCredentialID == "" && (a.ApplicationCredentialName == "" || noUser) {
+			problems = append(problems, "auth.application_credential_id (or name with a user) is required")
+		}
+		if a.ApplicationCredentialSecret == "" {
+			problems = append(problems, "auth.application_credential_secret is required (it may be in secure.yaml)")
+		}
+	default:
+		problems = append(problems, fmt.Sprintf("auth_type %q is not supported (use password or v3applicationcredential)", c.AuthType))
+	}
+	return problems
 }

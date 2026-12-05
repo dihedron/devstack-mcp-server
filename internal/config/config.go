@@ -257,6 +257,9 @@ func issuesFromYAMLError(err error) []Issue {
 	return issues
 }
 
+// addIssue records a problem with the value at path.
+type addIssue func(path, format string, args ...any)
+
 // validate checks the values that parsing cannot; it does no I/O.
 func (c *Config) validate(lines lineMap) []Issue {
 	var issues []Issue
@@ -268,6 +271,15 @@ func (c *Config) validate(lines lineMap) []Issue {
 		add("cloud", "cloud is required: the name of the cloud in clouds.yaml")
 	}
 	c.Credentials.validate(add)
+	c.validateNames(add)
+	c.validateLimits(add)
+	c.validateLists(add)
+	c.validateSSHSources(add)
+	return issues
+}
+
+// validateNames checks the defaults, the features and the images.
+func (c *Config) validateNames(add addIssue) {
 	checkDefault := func(path, value string, allowed []string, what string) {
 		if value != "" && len(allowed) > 0 && !contains(allowed, value) {
 			add(path, "%q is not in the allowed %s list %v", value, what, allowed)
@@ -287,16 +299,38 @@ func (c *Config) validate(lines lineMap) []Issue {
 			add("images."+name+".ssh_user", "must be a login name (lower case letters, digits, '_' and '-'), got %q", image.SSHUser)
 		}
 	}
+}
 
-	limits := map[string]int{
-		"policy.max_servers":   c.Policy.MaxServers,
-		"policy.max_vcpus":     c.Policy.MaxVCPUs,
-		"policy.max_ram_mb":    c.Policy.MaxRAMMB,
-		"policy.max_volume_gb": c.Policy.MaxVolumeGB,
+// validateLimits checks the numbers of the policy and the name prefix.
+func (c *Config) validateLimits(add addIssue) {
+	for _, limit := range []struct {
+		path  string
+		value int
+	}{
+		{"policy.max_servers", c.Policy.MaxServers},
+		{"policy.max_vcpus", c.Policy.MaxVCPUs},
+		{"policy.max_ram_mb", c.Policy.MaxRAMMB},
+		{"policy.max_volume_gb", c.Policy.MaxVolumeGB},
+		{"policy.max_mutations_per_minute", c.Policy.MaxMutationsPerMinute},
+		{"policy.max_nics_per_server", c.Policy.MaxNICsPerServer},
+		{"policy.max_volumes_per_server", c.Policy.MaxVolumesPerServer},
+		{"policy.max_volumes", c.Policy.MaxVolumes},
+		{"policy.max_ports", c.Policy.MaxPorts},
+	} {
+		if limit.value < 0 {
+			add(limit.path, "must not be negative (0 means no limit)")
+		}
 	}
-	limits["policy.max_mutations_per_minute"] = c.Policy.MaxMutationsPerMinute
-	limits["policy.max_volumes"] = c.Policy.MaxVolumes
-	limits["policy.max_ports"] = c.Policy.MaxPorts
+	if c.Policy.MaxWaitSeconds <= 0 {
+		add("policy.max_wait_seconds", "must be positive")
+	}
+	if !namePrefixPattern.MatchString(c.Policy.NamePrefix) {
+		add("policy.name_prefix", "must be empty or start with a lower case letter and hold only lower case letters, digits and '-' (up to 21 characters), got %q", c.Policy.NamePrefix)
+	}
+}
+
+// validateLists checks the entries of the allow lists.
+func (c *Config) validateLists(add addIssue) {
 	for _, cidr := range c.Policy.AllowedFixedIPRanges {
 		if _, err := netip.ParsePrefix(cidr); err != nil {
 			add("policy.allowed_fixed_ip_ranges", "%q is not a CIDR prefix", cidr)
@@ -307,35 +341,25 @@ func (c *Config) validate(lines lineMap) []Issue {
 			add("policy.allowed_mount_prefixes", "%q must be a clean absolute directory other than /", dir)
 		}
 	}
-	limits["policy.max_nics_per_server"] = c.Policy.MaxNICsPerServer
-	limits["policy.max_volumes_per_server"] = c.Policy.MaxVolumesPerServer
-	for _, path := range []string{"policy.max_servers", "policy.max_vcpus", "policy.max_ram_mb", "policy.max_volume_gb", "policy.max_mutations_per_minute", "policy.max_nics_per_server", "policy.max_volumes_per_server", "policy.max_volumes", "policy.max_ports"} {
-		if limits[path] < 0 {
-			add(path, "must not be negative (0 means no limit)")
-		}
-	}
-	if c.Policy.MaxWaitSeconds <= 0 {
-		add("policy.max_wait_seconds", "must be positive")
-	}
-	if !namePrefixPattern.MatchString(c.Policy.NamePrefix) {
-		add("policy.name_prefix", "must be empty or start with a lower case letter and hold only lower case letters, digits and '-' (up to 21 characters), got %q", c.Policy.NamePrefix)
-	}
-	for _, entry := range []struct {
-		path string
-		list []string
-	}{{"policy.allowed_ports", c.Policy.AllowedPorts}, {"policy.allowed_volumes", c.Policy.AllowedVolumes}} {
-		path := entry.path
-		for _, ref := range entry.list {
-			if strings.TrimSpace(ref) == "" || strings.IndexFunc(ref, unicode.IsControl) >= 0 {
-				add(path, "an entry must be a port or volume name or id, without control characters")
-			}
-		}
-	}
+	checkRefs(add, "policy.allowed_ports", c.Policy.AllowedPorts)
+	checkRefs(add, "policy.allowed_volumes", c.Policy.AllowedVolumes)
 	for _, dir := range c.Policy.AllowedPublicKeyDirs {
 		if !filepath.IsAbs(ExpandPath(dir)) {
 			add("policy.allowed_public_key_dirs", "%q must be an absolute path (or start with ~/)", dir)
 		}
 	}
+}
+
+// checkRefs checks an allow list of ports or volumes.
+func checkRefs(add addIssue, path string, list []string) {
+	for _, ref := range list {
+		if strings.TrimSpace(ref) == "" || strings.IndexFunc(ref, unicode.IsControl) >= 0 {
+			add(path, "an entry must be a port or volume name or id, without control characters")
+		}
+	}
+}
+
+func (c *Config) validateSSHSources(add addIssue) {
 	for _, cidr := range c.Policy.SSHSourceCIDRs {
 		prefix, err := netip.ParsePrefix(cidr)
 		switch {
@@ -345,7 +369,6 @@ func (c *Config) validate(lines lineMap) []Issue {
 			add("policy.ssh_source_cidrs", "%q opens SSH to the world: enable the feature ssh.world_open to allow it", cidr)
 		}
 	}
-	return issues
 }
 
 func contains(list []string, value string) bool {

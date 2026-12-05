@@ -10,6 +10,7 @@ import (
 	"runtime/pprof"
 	"strings"
 
+	"github.com/dihedron/devstack-mcp-server/internal/config"
 	"github.com/dihedron/devstack-mcp-server/pkg/metadata"
 )
 
@@ -20,6 +21,15 @@ var (
 
 func init() {
 	const LevelNone = slog.Level(1000)
+
+	// with a system configuration nothing is taken from the caller: this comes
+	// before anything reads the environment
+	if config.SystemMode() {
+		if err := config.Harden(); err != nil {
+			_, _ = fmt.Fprintf(os.Stderr, "devstack-mcp-server: %v\n", err)
+			os.Exit(1)
+		}
+	}
 
 	options := &slog.HandlerOptions{
 		Level:     LevelNone,

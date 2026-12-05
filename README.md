@@ -6,9 +6,11 @@ An [MCP](https://modelcontextprotocol.io) server that lets an AI agent create an
 
 ## What it does
 
-- lists images, flavours, networks, key pairs, servers, quotas, and, when allowed, existing free ports and volumes;
-- creates a VM with a way in (an existing key pair, an imported public key, or a key pair generated locally: the private key goes to a `0600` file and is never returned), optionally on pre-existing ports and with pre-existing volumes attached;
-- starts, stops, reboots and deletes the VMs it created, manages floating IPs, and renders an Ansible inventory;
+- lists images, flavours, networks, key pairs, servers, quotas, ports and volumes;
+- creates a VM with a way in (an existing key pair, an imported public key, or a key pair generated locally: the private key goes to a `0600` file and is never returned), optionally on pre-existing ports, with new or pre-existing data volumes mounted at chosen directories;
+- starts, stops, reboots, pauses, shelves and deletes the VMs it created (keeping their ports or volumes if asked), manages floating IPs, and renders an Ansible inventory;
+- creates, deletes, tags, attaches and detaches network ports (also on provider networks) and data volumes;
+- switches each feature on or off in a configuration file, which on a shared machine the agent cannot read, and can take its credentials from OpenBao with its SPIFFE identity;
 - obeys an operator policy (allow-lists, limits, SSH sources, rate limit), rolls back what a failed call created, and audits every change.
 
 ## Quick start
@@ -47,6 +49,7 @@ devstack-mcp-server config check   # validate the policy file and clouds.yaml (n
 devstack-mcp-server config show    # the effective configuration, secrets masked
 devstack-mcp-server cloud check    # authenticate and probe the cloud, print the quota
 devstack-mcp-server serve          # MCP over stdio
+devstack-mcp-server connect        # MCP to the server running as a systemd service (see the Manual)
 devstack-mcp-server version -v     # build information
 ```
 
@@ -57,6 +60,7 @@ devstack-mcp-server version -v     # build information
 ```bash
 test/lab/lab.sh up      # 20 to 40 minutes the first time
 test/lab/lab.sh test    # acceptance tests
+test/lab/lab.sh service # the systemd service, installed in the VM and removed
 test/lab/lab.sh stop    # keep it for later; "start" resumes, "down" removes it
 ```
 

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dihedron/devstack-mcp-server/internal/config"
+	"github.com/dihedron/devstack-mcp-server/internal/credentials"
 	"github.com/dihedron/devstack-mcp-server/internal/devstack"
 )
 
@@ -34,21 +35,30 @@ func (cmd *Check) Execute(args []string) error {
 	if err != nil {
 		return fmt.Errorf("configuration check failed: %w", err)
 	}
-	client, err := devstack.New(resolved.Cloud)
+	client, vault, err := credentials.Client(resolved)
 	if err != nil {
 		return fmt.Errorf("preparing the client: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
+	out := io.Writer(os.Stdout)
+	if cmd.out != nil {
+		out = cmd.out
+	}
+	if vault != nil {
+		// how far the way to the credentials got, without any of their values
+		_, seen, err := vault.Cloud(ctx)
+		_, _ = fmt.Fprintf(out, "SPIFFE ID     : %s\nsecret        : %s\nvault login   : %s\nsecret read   : %s\n",
+			orNone(seen.SPIFFEID), orNone(seen.SecretPath), outcome(seen.LoggedIn), outcome(seen.Read))
+		if err != nil {
+			return fmt.Errorf("cloud check failed: %w", err)
+		}
+	}
 	report, err := client.Check(ctx)
 	if err != nil {
 		return fmt.Errorf("cloud check failed: %w", err)
 	}
 
-	out := io.Writer(os.Stdout)
-	if cmd.out != nil {
-		out = cmd.out
-	}
 	_, _ = fmt.Fprintf(out, "authenticated : %s in project %s (%s)\n", report.User, report.Project, resolved.Cloud.Name)
 	for _, s := range report.Services {
 		if s.Err != nil {
@@ -67,6 +77,20 @@ func (cmd *Check) Execute(args []string) error {
 		return fmt.Errorf("cloud check failed: %d service(s) did not answer", failures(report))
 	}
 	return nil
+}
+
+func orNone(value string) string {
+	if value == "" {
+		return "none"
+	}
+	return value
+}
+
+func outcome(done bool) string {
+	if done {
+		return "ok"
+	}
+	return "FAILED"
 }
 
 func failures(r *devstack.Report) int {

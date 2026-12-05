@@ -174,7 +174,7 @@ func TestReadErrorsKeepTheirCode(t *testing.T) {
 		t.Errorf("a 500 is cloud_error: %v", err)
 	}
 	fake.FailPath("/compute/v2.1/os-keypairs", 403)
-	if _, err := client.Keypairs(context.Background()); codeOf(err) != CodeCloudError || !strings.Contains(err.Error(), "403") {
-		t.Errorf("a 403 is cloud_error and says so: %v", err)
+	if _, err := client.Keypairs(context.Background()); codeOf(err) != CodeCloudForbidden || !strings.Contains(err.Error(), "403") {
+		t.Errorf("a 403 is cloud_forbidden and says so: %v", err)
 	}
 }

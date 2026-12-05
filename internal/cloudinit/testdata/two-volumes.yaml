@@ -1,0 +1,38 @@
+#cloud-config
+write_files:
+- path: /usr/local/sbin/mcp-mount
+  permissions: "0700"
+  content: |
+    #!/bin/sh
+    set -u
+    mount_volume() { # volume-id directory filesystem
+      short=$(printf %s "$1" | cut -c1-20)
+      dev=
+      for i in $(seq 60); do
+        for candidate in "/dev/disk/by-id/virtio-$short" "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_$1" "/dev/disk/by-id/scsi-SQEMU_QEMU_HARDDISK_$1"; do
+          if [ -b "$candidate" ]; then dev=$candidate; fi
+        done
+        [ -n "$dev" ] && break
+        sleep 2
+      done
+      [ -n "$dev" ] || { echo "mcp-mount: volume $1 did not appear"; return 1; }
+      rc=0
+      blkid -p "$dev" >/dev/null 2>&1 || rc=$?
+      if [ "$rc" -eq 2 ]; then
+        mkfs -t "$3" "$dev" || { echo "mcp-mount: volume $1 could not be formatted"; return 1; }
+      elif [ "$rc" -ne 0 ]; then
+        echo "mcp-mount: volume $1 cannot be probed, left alone"
+        return 1
+      fi
+      uuid=$(blkid -s UUID -o value "$dev")
+      fs=$(blkid -s TYPE -o value "$dev")
+      [ -n "$uuid" ] && [ -n "$fs" ] || { echo "mcp-mount: volume $1 holds data but no filesystem, left alone"; return 1; }
+      mkdir -p "$2"
+      grep -q "^UUID=$uuid " /etc/fstab || printf 'UUID=%s %s %s defaults,nofail 0 2\n' "$uuid" "$2" "$fs" >>/etc/fstab
+      mountpoint -q "$2" || mount "$2" || { echo "mcp-mount: volume $1 could not be mounted"; return 1; }
+      echo "mcp-mount: volume $1 is on $2"
+    }
+    mount_volume vol-new /data ext4
+    mount_volume vol-old /srv/old xfs
+runcmd:
+- [/usr/local/sbin/mcp-mount]

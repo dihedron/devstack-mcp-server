@@ -32,9 +32,18 @@ type Option func(*Client)
 // WithTimeout sets how long one HTTP request to the cloud may take.
 func WithTimeout(d time.Duration) Option { return func(c *Client) { c.timeout = d } }
 
+// Source reads the cloud entry, credentials included, from where it is kept.
+type Source func(context.Context) (*config.Cloud, error)
+
+// WithSource makes the client read the cloud entry at the first call, and again
+// when the cloud refuses the credentials. The cloud given to New then only has
+// a name and a CA bundle.
+func WithSource(source Source) Option { return func(c *Client) { c.source = source } }
+
 // Client talks to one cloud. It is safe for concurrent use.
 type Client struct {
-	cloud   *config.Cloud
+	cloud   atomic.Pointer[config.Cloud]
+	source  Source
 	timeout time.Duration
 	http    *http.Client
 
@@ -51,12 +60,15 @@ type Client struct {
 // New prepares a client for a cloud: it checks what it can without the network
 // (the way to authenticate, the CA bundle) and authenticates at the first call.
 func New(cloud *config.Cloud, opts ...Option) (*Client, error) {
-	c := &Client{cloud: cloud, timeout: DefaultTimeout}
+	c := &Client{timeout: DefaultTimeout}
+	c.cloud.Store(cloud)
 	for _, opt := range opts {
 		opt(c)
 	}
-	if _, err := c.authOptions(); err != nil {
-		return nil, err
+	if c.source == nil {
+		if _, err := authOptions(cloud); err != nil {
+			return nil, err
+		}
 	}
 	tlsConfig, err := c.tlsConfig()
 	if err != nil {
@@ -72,33 +84,34 @@ func New(cloud *config.Cloud, opts ...Option) (*Client, error) {
 // the CA bundle of clouds.yaml, unless clouds.yaml switches verification off.
 func (c *Client) tlsConfig() (*tls.Config, error) {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	if !c.cloud.TLSVerify() {
+	cloud := c.cloud.Load()
+	if !cloud.TLSVerify() {
 		cfg.InsecureSkipVerify = true //nolint:gosec // G402: only when clouds.yaml says verify: false, which the policy file must have allowed (config.LoadCloud)
 		return cfg, nil
 	}
-	if c.cloud.CACert == "" {
+	if cloud.CACert == "" {
 		return cfg, nil
 	}
 	pool, err := x509.SystemCertPool()
 	if err != nil || pool == nil {
 		pool = x509.NewCertPool()
 	}
-	pemBytes, err := os.ReadFile(filepath.Clean(config.ExpandPath(c.cloud.CACert))) //nolint:gosec // G304, G703: the path is the operator's own clouds.yaml
+	pemBytes, err := os.ReadFile(filepath.Clean(config.ExpandPath(cloud.CACert))) //nolint:gosec // G304, G703: the path is the operator's own clouds.yaml
 	if err != nil {
 		return nil, fmt.Errorf("reading cacert: %w", err)
 	}
 	if !pool.AppendCertsFromPEM(pemBytes) {
-		return nil, fmt.Errorf("cacert %s holds no PEM certificate", c.cloud.CACert)
+		return nil, fmt.Errorf("cacert %s holds no PEM certificate", cloud.CACert)
 	}
 	cfg.RootCAs = pool
 	return cfg, nil
 }
 
 // authOptions maps the cloud's credentials to gophercloud's.
-func (c *Client) authOptions() (gophercloud.AuthOptions, error) {
-	a := c.cloud.Auth
+func authOptions(cloud *config.Cloud) (gophercloud.AuthOptions, error) {
+	a := cloud.Auth
 	opts := gophercloud.AuthOptions{IdentityEndpoint: a.AuthURL, AllowReauth: true}
-	switch c.cloud.AuthType {
+	switch cloud.AuthType {
 	case "", "password", "v3password":
 		if a.UserDomainName == "" && a.UserDomainID == "" {
 			return opts, errors.New("password authentication needs auth.user_domain_name or auth.user_domain_id in clouds.yaml")
@@ -127,7 +140,7 @@ func (c *Client) authOptions() (gophercloud.AuthOptions, error) {
 			opts.DomainName, opts.DomainID = a.UserDomainName, a.UserDomainID
 		}
 	default:
-		return opts, fmt.Errorf("auth_type %q is not supported", c.cloud.AuthType)
+		return opts, fmt.Errorf("auth_type %q is not supported", cloud.AuthType)
 	}
 	return opts, nil
 }
@@ -135,7 +148,8 @@ func (c *Client) authOptions() (gophercloud.AuthOptions, error) {
 // secrets are the values that must never appear in a message: the
 // credentials and the current token.
 func (c *Client) secrets() []string {
-	secrets := []string{c.cloud.Auth.Password.Reveal(), c.cloud.Auth.ApplicationCredentialSecret.Reveal()}
+	cloud := c.cloud.Load()
+	secrets := []string{cloud.Auth.Password.Reveal(), cloud.Auth.ApplicationCredentialSecret.Reveal()}
 	if provider := c.current.Load(); provider != nil {
 		secrets = append(secrets, provider.Token())
 	}
@@ -154,7 +168,36 @@ func (c *Client) session(ctx context.Context) (*gophercloud.ProviderClient, erro
 	if provider := c.current.Load(); provider != nil {
 		return provider, nil
 	}
-	opts, err := c.authOptions()
+	if c.source != nil {
+		if err := c.fetch(ctx); err != nil {
+			return nil, err
+		}
+	}
+	provider, err := c.login(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if c.source != nil {
+		provider.ReauthFunc = c.reauth(provider)
+	}
+	c.current.Store(provider)
+	return provider, nil
+}
+
+// fetch reads the cloud entry from its source. Nothing else is tried if that
+// fails.
+func (c *Client) fetch(ctx context.Context) error {
+	cloud, err := c.source(ctx)
+	if err != nil {
+		return &Error{Code: CodeCloudAuthFailed, Message: truncate("the credentials could not be read: " + err.Error()), err: err}
+	}
+	c.cloud.Store(cloud)
+	return nil
+}
+
+// login authenticates with the cloud entry at hand.
+func (c *Client) login(ctx context.Context) (*gophercloud.ProviderClient, error) {
+	opts, err := authOptions(c.cloud.Load())
 	if err != nil {
 		return nil, &Error{Code: CodeInvalidArgument, Message: err.Error(), err: err}
 	}
@@ -167,17 +210,36 @@ func (c *Client) session(ctx context.Context) (*gophercloud.ProviderClient, erro
 	if err := openstack.Authenticate(ctx, provider, opts); err != nil {
 		return nil, c.classifyLogin(ctx, err)
 	}
-	c.current.Store(provider)
 	return provider, nil
+}
+
+// reauth replaces an expired token. When the cloud refuses the credentials the
+// source is read again once, so that a rotation needs no restart.
+func (c *Client) reauth(provider *gophercloud.ProviderClient) func(context.Context) error {
+	return func(ctx context.Context) error {
+		fresh, err := c.login(ctx)
+		var e *Error
+		if errors.As(err, &e) && e.Code == CodeCloudAuthFailed {
+			if err = c.fetch(ctx); err == nil {
+				fresh, err = c.login(ctx)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		provider.CopyTokenFrom(fresh)
+		return nil
+	}
 }
 
 // endpointOpts selects the endpoint of a service in the catalog.
 func (c *Client) endpointOpts() gophercloud.EndpointOpts {
-	availability := strings.TrimSuffix(strings.ToLower(c.cloud.Interface), "url")
+	cloud := c.cloud.Load()
+	availability := strings.TrimSuffix(strings.ToLower(cloud.Interface), "url")
 	if availability == "" {
 		availability = "public"
 	}
-	return gophercloud.EndpointOpts{Region: c.cloud.RegionName, Availability: gophercloud.Availability(availability)}
+	return gophercloud.EndpointOpts{Region: cloud.RegionName, Availability: gophercloud.Availability(availability)}
 }
 
 // classifyLogin is classify for the authentication request: whatever Keystone

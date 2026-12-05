@@ -37,8 +37,10 @@ type Port struct {
 	// DeviceID and DeviceOwner say what the port is bound to; both empty is free.
 	DeviceID, DeviceOwner string
 	// Status is DOWN for a free port.
-	Status   string
-	existing bool
+	Status string
+	// Tags and SecurityGroups are the port's own.
+	Tags, SecurityGroups []string
+	existing             bool
 }
 
 // Volume is a Cinder volume.
@@ -51,6 +53,7 @@ type Volume struct {
 	Multiattch bool
 	// AttachedTo is the id of the server the volume is attached to.
 	AttachedTo string
+	Metadata   map[string]string
 	// deleteWithServer is what the boot request said about the volume.
 	deleteWithServer bool
 }
@@ -70,9 +73,11 @@ type writeState struct {
 	takePorts   []string
 	takeVolumes []string
 	nextIP      int
-	staleIPs    bool // servers do not list their floating IPs yet
+	staleIPs    bool   // servers do not list their floating IPs yet
 	buildPolls  int    // reads of a new server in BUILD before it settles
 	failBuild   string // when set, new servers end in ERROR with this fault
+
+	forbidFixedIPs, stickDetaches bool
 }
 
 // SetBuildPolls sets how many reads of a new server show it in BUILD before it
@@ -179,6 +184,10 @@ func (c *Cloud) serveWrite(w http.ResponseWriter, r *http.Request, body []byte) 
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	if c.serveResources(w, r, body) {
+		return true
+	}
 
 	switch {
 	// ---- key pairs
@@ -293,8 +302,33 @@ func (c *Cloud) serveWrite(w http.ResponseWriter, r *http.Request, body []byte) 
 				}
 				s.Status = "ACTIVE"
 			case req["reboot"] != nil:
-				if s.Status != "ACTIVE" {
+				var reboot struct {
+					Type string `json:"type"`
+				}
+				_ = json.Unmarshal(req["reboot"], &reboot)
+				if s.Status != "ACTIVE" && (s.Status != "SHUTOFF" || reboot.Type != "HARD") {
 					conflict("Cannot 'reboot' instance " + id + " while it is in vm_state " + strings.ToLower(s.Status))
+					return true
+				}
+				s.Status = "ACTIVE"
+			case hasKey(req, "pause"):
+				if !move(s, "PAUSED", "ACTIVE") {
+					conflict("Cannot 'pause' instance " + id + " while it is in vm_state " + strings.ToLower(s.Status))
+					return true
+				}
+			case hasKey(req, "unpause"):
+				if !move(s, "ACTIVE", "PAUSED") {
+					conflict("Cannot 'unpause' instance " + id + " while it is in vm_state " + strings.ToLower(s.Status))
+					return true
+				}
+			case hasKey(req, "shelve"):
+				if !move(s, "SHELVED_OFFLOADED", "ACTIVE", "SHUTOFF", "PAUSED") {
+					conflict("Cannot 'shelve' instance " + id + " while it is in vm_state " + strings.ToLower(s.Status))
+					return true
+				}
+			case hasKey(req, "unshelve"):
+				if !move(s, "ACTIVE", "SHELVED_OFFLOADED") {
+					conflict("Cannot 'unshelve' instance " + id + " while it is in vm_state " + strings.ToLower(s.Status))
 					return true
 				}
 			default:
@@ -375,34 +409,7 @@ func (c *Cloud) serveWrite(w http.ResponseWriter, r *http.Request, body []byte) 
 		}
 		reply(http.StatusNotFound, map[string]any{"NeutronError": map[string]any{"message": "Security group rule not found"}})
 
-	// ---- volumes (Cinder)
-	case r.Method == http.MethodGet && path == "/volume/v3/p-1/volumes/detail":
-		out := []any{}
-		for _, v := range c.state.volumes {
-			attachments := []any{}
-			if v.AttachedTo != "" {
-				attachments = append(attachments, map[string]any{"server_id": v.AttachedTo, "volume_id": v.ID})
-			}
-			out = append(out, map[string]any{"id": v.ID, "name": v.Name, "size": v.SizeGB, "status": v.Status, "volume_type": v.Type,
-				"bootable": fmt.Sprint(v.Bootable), "multiattach": v.Multiattch, "attachments": attachments})
-		}
-		reply(200, map[string]any{"volumes": out})
-
 	// ---- ports and floating IPs
-	case r.Method == http.MethodGet && path == neutronPrefix+"ports":
-		device := r.URL.Query().Get("device_id")
-		out := []any{}
-		for _, p := range c.state.ports {
-			if device == "" || p.DeviceID == device {
-				status := p.Status
-				if status == "" {
-					status = "ACTIVE"
-				}
-				out = append(out, map[string]any{"id": p.ID, "name": p.Name, "device_id": p.DeviceID, "device_owner": p.DeviceOwner, "network_id": p.NetworkID, "status": status,
-					"mac_address": "fa:16:3e:00:00:02", "fixed_ips": []any{map[string]any{"ip_address": p.IP, "subnet_id": p.NetworkID + "-subnet-a"}}})
-			}
-		}
-		reply(200, map[string]any{"ports": out})
 	case r.Method == http.MethodGet && path == neutronPrefix+"floatingips":
 		q := r.URL.Query()
 		out := []any{}
@@ -579,7 +586,7 @@ func (c *Cloud) createServer(w http.ResponseWriter, body []byte, reply func(int,
 	server := Server{
 		ID: c.newID(), Name: s.Name, Status: "BUILD", ImageID: s.ImageRef, FlavorID: s.FlavorRef, KeyName: s.KeyName,
 		Created: time.Now().UTC(), Metadata: s.Metadata, SecurityGroups: groups, ConsoleLog: "booting\n",
-		buildPolls: polls, networkID: network, failBuild: c.state.failBuild,
+		buildPolls: polls, networkID: network, failBuild: c.state.failBuild, UserData: s.UserData,
 	}
 	// the server takes its existing ports and volumes at once, as Nova does
 	for _, id := range portIDs {
@@ -746,4 +753,19 @@ func (c *Cloud) TakeOnNextCreate(ports, volumes []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.state.takePorts, c.state.takeVolumes = ports, volumes
+}
+
+// hasKey reports whether a request names an action; its value may be null.
+func hasKey(req map[string]json.RawMessage, key string) bool {
+	_, found := req[key]
+	return found
+}
+
+// move takes a server to a state if it is in one of those it can come from.
+func move(s *Server, to string, from ...string) bool {
+	if !slices.Contains(from, s.Status) {
+		return false
+	}
+	s.Status = to
+	return true
 }

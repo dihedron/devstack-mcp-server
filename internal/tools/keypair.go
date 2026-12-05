@@ -16,22 +16,26 @@ import (
 )
 
 func (d Deps) keypairTools() []entry {
-	tools := []entry{
-		{tool: mutatingTool("create_keypair",
+	var tools []entry
+	// as a service the private key would be the service's, not the caller's
+	if d.Policy.Enabled(config.FeatureKeypairCreate) && d.CallerUID == nil {
+		tools = append(tools, entry{tool: mutatingTool("create_keypair",
 			"Generates a key pair on this machine, imports the public half into the cloud and keeps the private half in a file only you can read: the answer holds its path and fingerprint, never the key. The name gets the policy's prefix.",
 			false, false,
 			mcp.WithString("name", mcp.Required(), mcp.Description("The name of the key pair: lower case letters, digits, '-' and '_'.")),
 			mcp.WithString("type", mcp.Enum("ed25519", "rsa-4096"), mcp.Description("The type of key (default ed25519)."))),
-			handler: d.mutate("create_keypair", d.createKeypair)},
-		{tool: mutatingTool("import_keypair",
+			handler: d.mutate("create_keypair", d.createKeypair)})
+	}
+	if d.Policy.Enabled(config.FeatureKeypairImport) {
+		tools = append(tools, entry{tool: mutatingTool("import_keypair",
 			"Imports an existing public key as a key pair, from its text or from a file in a directory the policy allows. Private keys, weak keys and options are refused. The name gets the policy's prefix.",
 			false, false,
 			mcp.WithString("name", mcp.Required(), mcp.Description("The name of the key pair.")),
 			mcp.WithString("public_key", mcp.Description("The public key, one line, as in an authorized_keys file.")),
 			mcp.WithString("public_key_path", mcp.Description("The absolute path of a public key file, in an allowed directory."))),
-			handler: d.mutate("import_keypair", d.importKeypair)},
+			handler: d.mutate("import_keypair", d.importKeypair)})
 	}
-	if d.Policy.DeleteEnabled() {
+	if d.Policy.Enabled(config.FeatureKeypairDelete) {
 		tools = append(tools, entry{tool: mutatingTool("delete_keypair",
 			"Deletes a key pair this server created, and its local files if it wrote them. confirm_name must repeat the name.",
 			true, true,
@@ -133,6 +137,9 @@ func (d Deps) importKeypair(ctx context.Context, req mcp.CallToolRequest, m *mut
 	dry, err := args.flag("dry_run", false)
 	if err != nil {
 		return fail(ctx, err), nil
+	}
+	if path != "" && d.CallerUID != nil {
+		return fail(ctx, notAsService("public_key_path")), nil
 	}
 	if (text == "") == (path == "") {
 		return fail(ctx, invalidArgf("give exactly one of public_key and public_key_path")), nil

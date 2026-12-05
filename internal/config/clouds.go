@@ -76,6 +76,9 @@ func FindCloudsFile(explicit string) (string, error) {
 		return path, nil
 	}
 	candidates := []string{"clouds.yaml", ExpandPath("~/.config/openstack/clouds.yaml"), "/etc/openstack/clouds.yaml"}
+	if SystemMode() {
+		candidates = candidates[1:] // not the directory the caller started in
+	}
 	for _, candidate := range candidates {
 		if _, err := os.Stat(candidate); err == nil {
 			return filepath.Abs(candidate)
@@ -94,7 +97,11 @@ func checkPrivateFile(path string) error {
 	if info.IsDir() {
 		return fmt.Errorf("%s is a directory", path)
 	}
-	if info.Mode().Perm()&0o077 != 0 {
+	forbidden := os.FileMode(0o077)
+	if inCredentials(path) {
+		forbidden = 0o037 // systemd grants access with an ACL, which shows as group read
+	}
+	if info.Mode().Perm()&forbidden != 0 {
 		return fmt.Errorf("%s holds credentials and is accessible by group or others (mode %04o): run chmod 600 %s", path, info.Mode().Perm(), path)
 	}
 	return nil

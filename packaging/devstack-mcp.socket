@@ -1,0 +1,15 @@
+# The socket of the server running as a service. Members of devstack-mcp-users
+# may connect; enable with: systemctl enable --now devstack-mcp.socket
+[Unit]
+Description=Socket of the DevStack MCP server
+
+[Socket]
+ListenStream=/run/devstack-mcp-server/mcp.sock
+Accept=yes
+SocketUser=root
+SocketGroup=devstack-mcp-users
+SocketMode=0660
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

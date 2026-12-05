@@ -38,6 +38,7 @@ commands:
   start                     resume the VM saved by stop
   test [-run REGEX]         run the acceptance tests
   patroni up|down           preallocate, or remove, the Patroni scenario
+  service                   test running as a systemd service, in the VM
   help                      show this help
 
 Settings are in lab.env, overridden by lab.local.env and by the environment.
@@ -153,6 +154,26 @@ cmd_test() {
 	LAB_STATE_DIR="$LAB_STATE_DIR" go test -tags lab -count=1 -v -timeout 60m "${args[@]}" ./test/lab/acceptance
 }
 
+# cmd_service: the server as a systemd service, installed in the lab VM with
+# the credential in a file, tested there and removed.
+cmd_service() {
+	[[ -f "$LAB_STATE_DIR/clouds.yaml" ]] || die "the lab is not complete: run lab.sh up"
+	local stage dir=/tmp/devstack-mcp-service
+	stage="$(mktemp -d)" # 0700: it holds the credential
+	(cd "$REPO_DIR" && CGO_ENABLED=0 go build -o "$stage/devstack-mcp-server" ./cmd/devstack-mcp-server)
+	cp "$REPO_DIR"/packaging/{devstack-mcp.socket,devstack-mcp@.service,postinstall.sh} "$LAB_DIR"/service/{run.sh,client.py} "$stage/"
+	cp "$LAB_STATE_DIR/devstack-ca.pem" "$stage/ca.pem"
+	sed 's|cacert: .*|cacert: /etc/devstack-mcp-server/ca.pem|' "$LAB_STATE_DIR/clouds.yaml" >"$stage/clouds.yaml"
+	# the lab's policy, with the paths of the service
+	sed -e 's|^clouds_file: .*|clouds_file: $CREDENTIALS_DIRECTORY/clouds.yaml|' -e '/key_directory:/d' -e '/^audit:/,$d' \
+		"$LAB_STATE_DIR/devstack-mcp-server.yaml" >"$stage/config.yaml"
+	local status=0
+	tar -C "$stage" -c . | vm_ssh devstack "umask 077 && rm -rf $dir && mkdir $dir && tar -C $dir -x && sudo bash $dir/run.sh" || status=$?
+	vm_ssh devstack "sudo rm -rf $dir /tmp/devstack-mcp-client.py" || true
+	rm -rf "$stage"
+	return "$status"
+}
+
 main() {
 	local command="${1:-help}"
 	shift || true
@@ -196,6 +217,11 @@ main() {
 		require_state
 		require_started
 		cmd_test "$@"
+		;;
+	service)
+		require_state
+		require_started
+		cmd_service
 		;;
 	patroni)
 		require_state

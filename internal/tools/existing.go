@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/dihedron/devstack-mcp-server/internal/config"
 	"github.com/dihedron/devstack-mcp-server/internal/devstack"
 	"github.com/dihedron/devstack-mcp-server/internal/policy"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -40,12 +41,12 @@ func (a arguments) stringList(key string) ([]string, error) {
 }
 
 // parseRefs reads and checks a list of references to existing resources.
-func (d Deps) parseRefs(args arguments, key, what string, allowed func() error) ([]string, error) {
+func (d Deps) parseRefs(args arguments, key, what, feature string) ([]string, error) {
 	refs, err := args.stringList(key)
 	if err != nil || len(refs) == 0 {
 		return nil, err
 	}
-	if err := allowed(); err != nil {
+	if err := d.Policy.Require(feature); err != nil {
 		return nil, err
 	}
 	if len(refs) > 16 {
@@ -118,7 +119,12 @@ func (d Deps) resolvePorts(ctx context.Context, refs []string, networks []devsta
 		if slices.ContainsFunc(out, func(o devstack.Port) bool { return o.ID == p.ID }) {
 			return nil, invalidArgf("the port %s is named twice", p.ID)
 		}
-		if !d.Policy.AllowsPort(p.ID, p.Name) {
+		if !d.managedPort(p) {
+			if err := d.Policy.Require(config.FeatureServerExistingPorts); err != nil {
+				return nil, err
+			}
+		}
+		if !d.managedPort(p) && !d.Policy.AllowsPort(p.ID, p.Name) {
 			return nil, &policy.Error{Code: policy.CodeDenied, Rule: "allowed_ports", Message: "the port " + p.ID + " is not one the policy lets you attach"}
 		}
 		network, found := byName(networks, p.NetworkID, func(n devstack.Network) string { return n.ID })
@@ -151,7 +157,12 @@ func (d Deps) resolveVolumes(ctx context.Context, refs []string) ([]devstack.Vol
 		if slices.ContainsFunc(out, func(o devstack.Volume) bool { return o.ID == v.ID }) {
 			return nil, invalidArgf("the volume %s is named twice", v.ID)
 		}
-		if !d.Policy.AllowsVolume(v.ID, v.Name) {
+		if !d.managedVolume(v) {
+			if err := d.Policy.Require(config.FeatureServerExistingVolumes); err != nil {
+				return nil, err
+			}
+		}
+		if !d.managedVolume(v) && !d.Policy.AllowsVolume(v.ID, v.Name) {
 			return nil, &policy.Error{Code: policy.CodeDenied, Rule: "allowed_volumes", Message: "the volume " + v.ID + " is not one the policy lets you attach"}
 		}
 		out = append(out, v)
@@ -285,46 +296,32 @@ func (d Deps) explainAttachFailure(ctx context.Context, res *resolved, cause err
 	return conflictf("%s was taken by somebody else before the server could be built on it", strings.Join(taken, ", "))
 }
 
-// attachmentsAnswer describes the ports and volumes of a server, saying which
-// are existing ones.
-func (d Deps) attachmentsAnswer(ctx context.Context, serverID string, existingPorts, existingVolumes []string, sizes map[string]int, networks []devstack.Network) (ports, volumes []map[string]any, warnings []string) {
-	if list, err := d.Client.ServerPorts(ctx, serverID); err != nil {
-		warnings = append(warnings, "the ports of the server could not be listed")
-	} else {
-		for _, p := range list {
-			network := p.NetworkID
-			if n, found := byName(networks, p.NetworkID, func(n devstack.Network) string { return n.ID }); found {
-				network = n.Name
-			}
-			ports = append(ports, map[string]any{"id": p.ID, "network": sanitizeLine(network, maxName), "fixed_ips": p.FixedIPs, "existing": slices.Contains(existingPorts, p.ID)})
-		}
-	}
-	if len(existingVolumes) > 0 {
-		if list, err := d.Client.ServerVolumes(ctx, serverID); err != nil {
-			warnings = append(warnings, "the volumes of the server could not be listed")
-		} else {
-			for _, a := range list {
-				entry := map[string]any{"id": a.VolumeID, "device": sanitizeLine(a.Device, 32), "existing": slices.Contains(existingVolumes, a.VolumeID)}
-				if size, known := sizes[a.VolumeID]; known {
-					entry["size_gb"] = size
-				}
-				volumes = append(volumes, entry)
-			}
-		}
-	}
-	return ports, volumes, warnings
+// ---- the read tools -------------------------------------------------------------
+
+var (
+	portFeatures   = []string{config.FeatureServerExistingPorts, config.FeaturePortCreate, config.FeaturePortDelete, config.FeaturePortAttach, config.FeaturePortDetach}
+	volumeFeatures = []string{config.FeatureServerExistingVolumes, config.FeatureVolumeCreate, config.FeatureVolumeDelete, config.FeatureVolumeAttach, config.FeatureVolumeDetach}
+)
+
+func (d Deps) usesAny(features []string) bool { return slices.ContainsFunc(features, d.Policy.Enabled) }
+
+// visiblePort and visibleVolume say what the agent is shown.
+func (d Deps) visiblePort(p devstack.Port) bool {
+	return d.managedPort(p) || (d.Policy.Enabled(config.FeatureServerExistingPorts) && d.Policy.AllowsPort(p.ID, p.Name))
 }
 
-// ---- the read tools -------------------------------------------------------------
+func (d Deps) visibleVolume(v devstack.Volume) bool {
+	return d.managedVolume(v) || (d.Policy.Enabled(config.FeatureServerExistingVolumes) && d.Policy.AllowsVolume(v.ID, v.Name))
+}
 
 func (d Deps) existingTools() []entry {
 	var tools []entry
-	if d.Policy.ExistingPorts() == nil {
-		tools = append(tools, read(readOnly("list_ports", "Lists the existing network ports you may attach to a new server: id, network, addresses and whether the port is free. By default only free ones. "+untrustedNote,
+	if d.usesAny(portFeatures) {
+		tools = append(tools, read(readOnly("list_ports", "Lists the network ports you may use (those this server created, and existing ones the policy allows): id, network, addresses and whether the port is free. By default only free ones. "+untrustedNote,
 			mcp.WithBoolean("free_only", mcp.Description("Only the ports nothing is bound to (default true)."))), d.listPorts))
 	}
-	if d.Policy.ExistingVolumes() == nil {
-		tools = append(tools, read(readOnly("list_volumes", "Lists the existing volumes you may attach to a new server as data disks: id, size, type, status and whether the volume is free. By default only free ones. "+untrustedNote,
+	if d.usesAny(volumeFeatures) {
+		tools = append(tools, read(readOnly("list_volumes", "Lists the volumes you may use as data disks (those this server created, and existing ones the policy allows): id, size, type, status and whether the volume is free. By default only free ones. "+untrustedNote,
 			mcp.WithBoolean("free_only", mcp.Description("Only the volumes that can be attached now (default true)."))), d.listVolumes))
 	}
 	return tools
@@ -350,7 +347,7 @@ func (d Deps) listPorts(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 	out := []map[string]any{}
 	for _, p := range ports {
 		network, found := byName(networks, p.NetworkID, func(n devstack.Network) string { return n.ID })
-		if !found || !d.Policy.AllowsNetwork(network.Name) || !d.Policy.AllowsPort(p.ID, p.Name) || (freeOnly && !p.Free()) {
+		if !found || !d.Policy.AllowsNetwork(network.Name) || !d.visiblePort(p) || (freeOnly && !p.Free()) {
 			continue
 		}
 		addresses := make([]string, len(p.FixedIPs))
@@ -359,8 +356,8 @@ func (d Deps) listPorts(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 		}
 		out = append(out, map[string]any{
 			"id": sanitizeLine(p.ID, 64), "network": sanitizeLine(network.Name, maxName), "fixed_ips": addresses,
-			"mac": sanitizeLine(p.MAC, 32), "status": sanitizeLine(p.Status, 32), "free": p.Free(),
-			"untrusted": map[string]string{"name": sanitizeLine(p.Name, maxName)},
+			"mac": sanitizeLine(p.MAC, 32), "status": sanitizeLine(p.Status, 32), "free": p.Free(), "managed": d.managedPort(p),
+			"untrusted": map[string]any{"name": sanitizeLine(p.Name, maxName), "tags": userTags(portMetadata(p.Tags))},
 		})
 	}
 	return ok(ctx, map[string]any{"ports": out, "note": untrustedNote})
@@ -381,12 +378,13 @@ func (d Deps) listVolumes(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 	}
 	out := []map[string]any{}
 	for _, v := range volumes {
-		if !d.Policy.AllowsVolume(v.ID, v.Name) || (freeOnly && !v.Free()) {
+		if !d.visibleVolume(v) || (freeOnly && !v.Free()) {
 			continue
 		}
 		out = append(out, map[string]any{
 			"id": sanitizeLine(v.ID, 64), "size_gb": v.SizeGB, "type": sanitizeLine(v.Type, maxName), "status": sanitizeLine(v.Status, 32),
-			"bootable": v.Bootable, "free": v.Free(), "untrusted": map[string]string{"name": sanitizeLine(v.Name, maxName)},
+			"bootable": v.Bootable, "free": v.Free(), "managed": d.managedVolume(v),
+			"untrusted": map[string]any{"name": sanitizeLine(v.Name, maxName), "tags": userTags(v.Metadata)},
 		})
 	}
 	return ok(ctx, map[string]any{"volumes": out, "note": untrustedNote})

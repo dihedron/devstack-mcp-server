@@ -117,8 +117,8 @@ func TestPolicyRefusesBeforeAnyChange(t *testing.T) {
 		{"ssh cidr outside", nil, map[string]any{"ssh_source_cidr": "192.168.0.0/16"}, "policy_denied"},
 		{"ssh world open", nil, map[string]any{"ssh_source_cidr": "0.0.0.0/0"}, "policy_denied"},
 		{"user_data", nil, map[string]any{"user_data": "#cloud-config"}, "policy_denied"},
-		{"floating ip", func(c *config.Config) { c.Policy.AllowFloatingIPs = false }, map[string]any{"floating_ip": true}, "policy_denied"},
-		{"reserved metadata", nil, map[string]any{"metadata": map[string]any{"managed-by": "someone"}}, "invalid_argument"},
+		{"floating ip", func(c *config.Config) { c.Features[config.FeatureServerFloatingIP] = false }, map[string]any{"floating_ip": true}, "policy_denied"},
+		{"reserved metadata", nil, map[string]any{"tags": map[string]any{"managed-by": "someone"}}, "invalid_argument"},
 		{"name is the prefix", nil, map[string]any{"name": "mcp-"}, "invalid_argument"},
 		{"bad name", nil, map[string]any{"name": "Bad Name"}, "invalid_argument"},
 		{"cloud quota", func(c *config.Config) {}, nil, "quota_exceeded"},
@@ -164,6 +164,16 @@ func leaks(e *env) []string {
 	}
 	for _, g := range e.fake.SecurityGroups() {
 		out = append(out, "security group "+g.Name)
+	}
+	for _, p := range e.fake.Ports() {
+		if slices.ContainsFunc(p.Tags, func(tag string) bool { return strings.HasPrefix(tag, "mcp-owner=") }) {
+			out = append(out, "port "+p.Name)
+		}
+	}
+	for _, v := range e.fake.Volumes() {
+		if v.Metadata["mcp-owner"] != "" {
+			out = append(out, "volume "+v.Name)
+		}
 	}
 	for _, f := range e.fake.FloatingIPs() {
 		out = append(out, "floating ip "+f.Address)
@@ -355,7 +365,10 @@ func TestDeleteKeepsAKeyThatAnotherServerUses(t *testing.T) {
 }
 
 func TestDeleteToolsAreNotListedWhenDisabled(t *testing.T) {
-	e := newEnv(t, func(c *config.Config) { c.Policy.AllowDelete = false; c.Policy.AllowFloatingIPs = false })
+	e := newEnv(t, func(c *config.Config) {
+		c.Features[config.FeatureServerDelete], c.Features[config.FeatureKeypairDelete] = false, false
+		c.Features[config.FeatureServerFloatingIP] = false
+	})
 	listed, err := e.mcp.ListTools(context.Background(), mcp.ListToolsRequest{})
 	if err != nil {
 		t.Fatal(err)
@@ -569,7 +582,7 @@ func TestMutatingToolsRejectBadArguments(t *testing.T) {
 		{"create_server", map[string]any{"name": "x1", "key": existingKey(), "volume_gb": "ten"}},
 		{"create_server", map[string]any{"name": "x1", "key": existingKey(), "volume_gb": -1}},
 		{"create_server", map[string]any{"name": "x1", "key": existingKey(), "floating_ip": true, "wait": false}},
-		{"create_server", map[string]any{"name": "x1", "key": existingKey(), "metadata": map[string]any{"a": 1}}},
+		{"create_server", map[string]any{"name": "x1", "key": existingKey(), "tags": map[string]any{"a": 1}}},
 		{"create_server", map[string]any{"name": 5, "key": existingKey()}},
 		{"start_server", map[string]any{"server": "x", "hard": true}},
 		{"delete_server", map[string]any{"server": "x"}},
@@ -631,21 +644,21 @@ func TestRateLimitOnMutations(t *testing.T) {
 
 // P-4: the audit log has one line per mutation, none per read, no secret.
 func TestAuditLog(t *testing.T) {
-	e := newEnv(t, func(c *config.Config) { c.Policy.AllowUserData = true })
+	e := newEnv(t, func(c *config.Config) { c.Features[config.FeatureServerUserData] = true })
 	const secret = "hunter2-SECRET-PASSWORD"
 	line := publicKeyLine(t, "ed25519", 0)
 
 	e.ok("list_servers", nil)
 	e.ok("get_quota", nil)
-	e.call("create_server", map[string]any{"name": "Bad Name", "key": existingKey()})                                                                                                                                         // refused: no mutation
-	e.ok("create_server", map[string]any{"name": "dry", "key": existingKey(), "dry_run": true})                                                                                                                               // dry: none
-	e.ok("create_keypair", map[string]any{"name": "one"})                                                                                                                                                                     // 1
-	e.ok("import_keypair", map[string]any{"name": "two", "public_key": line})                                                                                                                                                 // 2
-	e.ok("create_server", map[string]any{"name": "web", "key": map[string]any{"existing": "mcp-two"}, "user_data": "#cloud-config\npassword: " + secret, "floating_ip": true, "metadata": map[string]any{"purpose": "test"}}) // 3
-	e.ok("create_server", map[string]any{"name": "web", "key": map[string]any{"existing": "mcp-two"}, "user_data": "#cloud-config\npassword: " + secret, "floating_ip": true, "metadata": map[string]any{"purpose": "test"}}) // idempotent: none
-	e.ok("stop_server", map[string]any{"server": "web"})                                                                                                                                                                      // 4
-	e.ok("stop_server", map[string]any{"server": "web"})                                                                                                                                                                      // no-op: none
-	e.ok("delete_server", map[string]any{"server": "web", "confirm_name": "mcp-web"})                                                                                                                                         // 5
+	e.call("create_server", map[string]any{"name": "Bad Name", "key": existingKey()})                                                                                                                                     // refused: no mutation
+	e.ok("create_server", map[string]any{"name": "dry", "key": existingKey(), "dry_run": true})                                                                                                                           // dry: none
+	e.ok("create_keypair", map[string]any{"name": "one"})                                                                                                                                                                 // 1
+	e.ok("import_keypair", map[string]any{"name": "two", "public_key": line})                                                                                                                                             // 2
+	e.ok("create_server", map[string]any{"name": "web", "key": map[string]any{"existing": "mcp-two"}, "user_data": "#cloud-config\npassword: " + secret, "floating_ip": true, "tags": map[string]any{"purpose": "test"}}) // 3
+	e.ok("create_server", map[string]any{"name": "web", "key": map[string]any{"existing": "mcp-two"}, "user_data": "#cloud-config\npassword: " + secret, "floating_ip": true, "tags": map[string]any{"purpose": "test"}}) // idempotent: none
+	e.ok("stop_server", map[string]any{"server": "web"})                                                                                                                                                                  // 4
+	e.ok("stop_server", map[string]any{"server": "web"})                                                                                                                                                                  // no-op: none
+	e.ok("delete_server", map[string]any{"server": "web", "confirm_name": "mcp-web"})                                                                                                                                     // 5
 
 	entries := auditLines(t, e.auditPath)
 	var tools []string

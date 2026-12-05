@@ -166,18 +166,11 @@ func (c *Client) CreateServer(ctx context.Context, o CreateServerOptions) (strin
 	opts := servers.CreateOpts{
 		Name: o.Name, FlavorRef: o.FlavorID, Metadata: o.Metadata, AvailabilityZone: o.AvailabilityZone,
 	}
-	// the existing ports first, in the order given, then a new one if asked
 	var networks []servers.Network
 	for _, id := range o.PortIDs {
 		networks = append(networks, servers.Network{Port: id})
 	}
-	if o.NetworkID != "" {
-		networks = append(networks, servers.Network{UUID: o.NetworkID})
-	}
 	opts.Networks = networks
-	if o.SecurityGroup != "" {
-		opts.SecurityGroups = []string{o.SecurityGroup}
-	}
 	if o.UserData != "" {
 		opts.UserData = []byte(o.UserData)
 	}
@@ -196,7 +189,7 @@ func (c *Client) CreateServer(ctx context.Context, o CreateServerOptions) (strin
 			}}
 		}
 	}
-	// existing volumes are data disks and stay when the server goes
+	// data volumes: this server, not Nova, decides what is deleted
 	for _, id := range o.VolumeIDs {
 		opts.BlockDevice = append(opts.BlockDevice, servers.BlockDevice{
 			UUID: id, SourceType: servers.SourceVolume, DestinationType: servers.DestinationVolume, BootIndex: -1, DeleteOnTermination: false,
@@ -234,6 +227,10 @@ const (
 	ActionStop       Action = "stop"
 	ActionSoftReboot Action = "reboot"
 	ActionHardReboot Action = "hard-reboot"
+	ActionPause      Action = "pause"
+	ActionUnpause    Action = "unpause"
+	ActionShelve     Action = "shelve"
+	ActionUnshelve   Action = "unshelve"
 )
 
 // Do tells a server to start, stop or reboot.
@@ -251,6 +248,14 @@ func (c *Client) Do(ctx context.Context, id string, action Action) error {
 		err = servers.Reboot(ctx, sc, id, servers.RebootOpts{Type: servers.SoftReboot}).ExtractErr()
 	case ActionHardReboot:
 		err = servers.Reboot(ctx, sc, id, servers.RebootOpts{Type: servers.HardReboot}).ExtractErr()
+	case ActionPause:
+		err = servers.Pause(ctx, sc, id).ExtractErr()
+	case ActionUnpause:
+		err = servers.Unpause(ctx, sc, id).ExtractErr()
+	case ActionShelve:
+		err = servers.Shelve(ctx, sc, id).ExtractErr()
+	case ActionUnshelve:
+		err = servers.Unshelve(ctx, sc, id, servers.UnshelveOpts{}).ExtractErr()
 	default:
 		return &Error{Code: CodeInvalidArgument, Message: "unknown action " + string(action)}
 	}

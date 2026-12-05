@@ -28,6 +28,7 @@ var (
 // validated.
 type inventoryHost struct {
 	alias, address, user, keyFile string
+	mounts                        []string
 }
 
 type skippedHost struct {
@@ -105,7 +106,7 @@ func (d Deps) inventoryHost(s devstack.Server, advertisedUser string) (inventory
 	if address == "" {
 		return inventoryHost{}, "no usable address"
 	}
-	host := inventoryHost{alias: s.Name, address: address, user: d.sshUser(s.ImageName, advertisedUser)}
+	host := inventoryHost{alias: s.Name, address: address, user: d.sshUser(s.ImageName, advertisedUser), mounts: mountPaths(s)}
 	if keys.ValidateName(s.KeyName) == nil {
 		path := filepath.Join(d.Config.Defaults.KeyDirectory, s.KeyName)
 		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() && safePath.MatchString(path) {
@@ -128,18 +129,25 @@ func renderInventory(hosts []inventoryHost, format string) (string, error) {
 			if h.keyFile != "" {
 				fmt.Fprintf(&b, " ansible_ssh_private_key_file=%s", h.keyFile)
 			}
+			if len(h.mounts) > 0 {
+				// the paths hold only letters, digits, '_', '-' and '/'
+				fmt.Fprintf(&b, ` mcp_mounts='["%s"]'`, strings.Join(h.mounts, `","`))
+			}
 			b.WriteString("\n")
 		}
 		return b.String(), nil
 	}
-	entries := map[string]map[string]string{}
+	entries := map[string]map[string]any{}
 	for _, h := range hosts {
-		vars := map[string]string{"ansible_host": h.address}
+		vars := map[string]any{"ansible_host": h.address}
 		if h.user != "" {
 			vars["ansible_user"] = h.user
 		}
 		if h.keyFile != "" {
 			vars["ansible_ssh_private_key_file"] = h.keyFile
+		}
+		if len(h.mounts) > 0 {
+			vars["mcp_mounts"] = h.mounts
 		}
 		entries[h.alias] = vars
 	}

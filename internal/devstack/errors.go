@@ -28,6 +28,7 @@ const (
 	CodeCloudUnavailable Code = "cloud_unavailable"
 	CodeCloudAuthFailed  Code = "cloud_auth_failed"
 	CodeCloudError       Code = "cloud_error"
+	CodeCloudForbidden   Code = "cloud_forbidden"
 	CodeInternal         Code = "internal"
 )
 
@@ -118,7 +119,7 @@ func (c *Client) classify(ctx context.Context, what string, err error) error {
 		case http.StatusUnauthorized:
 			return &Error{Code: CodeCloudAuthFailed, Message: what + ": the cloud refused the credentials (401)", err: err}
 		case http.StatusForbidden:
-			return &Error{Code: CodeCloudError, Message: what + ": permission denied (403): " + message(""), err: err}
+			return &Error{Code: CodeCloudForbidden, Message: what + ": the cloud forbids it (403): " + message(""), err: err}
 		case http.StatusNotFound:
 			return &Error{Code: CodeNotFound, Message: what + ": not found: " + message(""), err: err}
 		case http.StatusConflict:

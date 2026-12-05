@@ -27,7 +27,8 @@ func (d Deps) readTools() []entry {
 		read(readOnly("list_keypairs", "Lists the key pairs of the project: name, type and fingerprint, never the key; 'managed' says whether this server created it."), d.listKeypairs),
 		read(readOnly("list_servers", "Lists servers. By default only those this server created; "+untrustedNote,
 			mcp.WithBoolean("managed_only", mcp.Description("Only the servers this server created (default true).")),
-			mcp.WithString("status", mcp.Description("Only the servers in this status, such as ACTIVE, BUILD, SHUTOFF or ERROR."))), d.listServers),
+			mcp.WithString("status", mcp.Description("Only the servers in this status, such as ACTIVE, BUILD, SHUTOFF or ERROR.")),
+			mcp.WithString("tag", mcp.Description("Only the servers with this tag: 'key' or 'key=value'."))), d.listServers),
 		read(readOnly("get_server", "Describes one server by name or id: status, addresses, floating IP, flavor, image, key pair, security groups. "+untrustedNote,
 			mcp.WithString("server", mcp.Required(), mcp.Description("The name (with or without the policy's prefix) or the id of the server."))), d.getServer),
 		read(readOnly("get_console_log", "Returns the last lines of a server's console, to see why it does not boot or answer. "+untrustedNote,
@@ -161,6 +162,8 @@ type serverView struct {
 	Created        string   `json:"created,omitempty"`
 	Managed        bool     `json:"managed"`
 	SecurityGroups []string `json:"security_groups,omitempty"`
+	// Untrusted holds the tags, which others can write.
+	Untrusted map[string]any `json:"untrusted,omitempty"`
 }
 
 func (d Deps) view(s devstack.Server, detailed bool) serverView {
@@ -178,6 +181,9 @@ func (d Deps) view(s devstack.Server, detailed bool) serverView {
 			v.FloatingIP = sanitizeLine(a.Addr, 64)
 		}
 	}
+	if tags := userTags(s.Metadata); len(tags) > 0 {
+		v.Untrusted = map[string]any{"tags": tags}
+	}
 	if detailed {
 		for _, g := range s.SecurityGroups {
 			v.SecurityGroups = append(v.SecurityGroups, sanitizeLine(g, maxName))
@@ -188,7 +194,7 @@ func (d Deps) view(s devstack.Server, detailed bool) serverView {
 
 func (d Deps) listServers(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	args := argsOf(req)
-	if err := args.only("managed_only", "status"); err != nil {
+	if err := args.only("managed_only", "status", "tag"); err != nil {
 		return fail(ctx, err), nil
 	}
 	managedOnly, err := args.flag("managed_only", true)
@@ -199,13 +205,17 @@ func (d Deps) listServers(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 	if err != nil {
 		return fail(ctx, err), nil
 	}
+	tag, err := args.text("tag", false)
+	if err != nil {
+		return fail(ctx, err), nil
+	}
 	servers, err := d.Client.Servers(ctx)
 	if err != nil {
 		return fail(ctx, err), nil
 	}
 	out := []serverView{}
 	for _, s := range servers {
-		if (managedOnly && !d.managed(s)) || (status != "" && !strings.EqualFold(s.Status, status)) {
+		if (managedOnly && !d.managed(s)) || (status != "" && !strings.EqualFold(s.Status, status)) || !hasTag(s.Metadata, tag) {
 			continue
 		}
 		out = append(out, d.view(s, false))
@@ -241,6 +251,22 @@ func (d Deps) getServer(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 		return fail(ctx, err), nil
 	}
 	answer := map[string]any{"server": d.view(*server, true)}
+	if d.managed(*server) {
+		networks, err := d.Client.Networks(ctx)
+		if err != nil {
+			return fail(ctx, err), nil
+		}
+		ports, volumes, warnings := d.attachmentsAnswer(ctx, *server, networks)
+		if len(ports) > 0 {
+			answer["ports"] = ports
+		}
+		if len(volumes) > 0 {
+			answer["volumes"] = volumes
+		}
+		if len(warnings) > 0 {
+			answer["warnings"] = warnings
+		}
+	}
 	untrusted := map[string]any{}
 	if server.Fault != "" {
 		untrusted["fault"] = sanitizeLine(server.Fault, 300)
@@ -356,4 +382,15 @@ func (d Deps) getQuota(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 		// existing resources the managed servers hold: not counted in the limits above
 		"attached_existing": map[string]int{"ports": attachedPorts, "volumes": attachedVolumes},
 	})
+}
+
+// hasTag reports whether metadata matches a filter "key" or "key=value"; an
+// empty filter matches all.
+func hasTag(metadata map[string]string, filter string) bool {
+	if filter == "" {
+		return true
+	}
+	key, value, exact := strings.Cut(filter, "=")
+	got, found := metadata[key]
+	return found && (!exact || got == value)
 }

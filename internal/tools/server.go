@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dihedron/devstack-mcp-server/internal/cloudinit"
+	"github.com/dihedron/devstack-mcp-server/internal/config"
 	"github.com/dihedron/devstack-mcp-server/internal/devstack"
 	"github.com/dihedron/devstack-mcp-server/internal/keys"
 	"github.com/dihedron/devstack-mcp-server/internal/policy"
@@ -20,6 +22,9 @@ import (
 const rollbackTimeout = 60 * time.Second
 
 func (d Deps) waitTimeout() time.Duration { return d.Policy.Wait(0) + 30*time.Second }
+
+// longTimeout bounds the calls that wait several times: create and delete.
+func (d Deps) longTimeout() time.Duration { return 3*d.Policy.Wait(0) + rollbackTimeout }
 
 func (d Deps) serverTools() []entry {
 	wait := mcp.WithBoolean("wait", mcp.Description("Wait until the server has reached its state (default true), up to the policy's limit."))
@@ -37,35 +42,38 @@ func (d Deps) serverTools() []entry {
 		mcp.WithBoolean("floating_ip", mcp.Description("Give the server a floating IP (needs the policy's permission and wait).")),
 		mcp.WithNumber("volume_gb", mcp.Description("Boot from a new volume of this many GB, deleted with the server.")),
 		mcp.WithString("user_data", mcp.Description("cloud-init user data; refused unless the policy allows it.")),
-		mcp.WithObject("metadata", mcp.Description("Up to 10 string pairs; 'managed-by' and keys starting with 'mcp-' are reserved.")),
+		mcp.WithObject("tags", mcp.Description("Up to 10 key: value tags; 'managed-by' and keys starting with 'mcp-' are reserved.")),
 		wait)
 	// the arguments of the existing resources are offered only when the policy allows them
-	if d.Policy.ExistingPorts() == nil {
+	if d.Policy.Enabled(config.FeatureServerExistingPorts) || d.Policy.Enabled(config.FeaturePortCreate) {
 		mcp.WithArray("ports", mcp.WithStringItems(), mcp.Description("Existing free network ports to boot the server on, by id or name (see list_ports). The ports are attached as they are. Without 'network', no new port is made."))(&create)
 	}
-	if d.Policy.ExistingVolumes() == nil {
-		mcp.WithArray("volumes", mcp.WithStringItems(), mcp.Description("Existing free volumes to attach as data disks, by id or name (see list_volumes). They are attached, not formatted or mounted, and they stay when the server is deleted."))(&create)
+	if d.Policy.Enabled(config.FeatureServerExistingVolumes) || d.Policy.Enabled(config.FeatureVolumeCreate) {
+		mcp.WithArray("volumes", mcp.Items(map[string]any{"type": "object", "properties": map[string]any{
+			"volume": map[string]any{"type": "string"}, "size_gb": map[string]any{"type": "integer"}, "type": map[string]any{"type": "string"},
+			"mount_point": map[string]any{"type": "string"}, "filesystem": map[string]any{"type": "string", "enum": cloudinit.Filesystems},
+		}, "additionalProperties": false}), mcp.Description(`Data disks, in order. Each is {"volume": "<id or name>"} for an existing one (see list_volumes; it stays when the server is deleted) or {"size_gb": 10, "type": "..."} for a new one (deleted with the server unless kept). Add "mount_point" to have it mounted at first boot (a blank volume gets a filesystem, one with data is never formatted).`))(&create)
 	}
-	tools := []entry{
-		{tool: create, handler: d.mutate("create_server", d.createServer), timeout: d.waitTimeout()},
-		{tool: mutatingTool("start_server", "Starts a stopped server this server created. Starting a running server is not an error.", false, true, server, wait),
-			handler: d.mutate("start_server", d.power("start")), timeout: d.waitTimeout()},
-		{tool: mutatingTool("stop_server", "Stops a running server this server created. Stopping a stopped server is not an error.", false, true, server, wait),
-			handler: d.mutate("stop_server", d.power("stop")), timeout: d.waitTimeout()},
-		{tool: mutatingTool("reboot_server", "Reboots a running server this server created.", false, false, server, wait,
-			mcp.WithBoolean("hard", mcp.Description("Power-cycle instead of asking the guest to restart."))),
-			handler: d.mutate("reboot_server", d.power("reboot")), timeout: d.waitTimeout()},
+	var tools []entry
+	offer := func(feature string, e entry) {
+		if d.Policy.Enabled(feature) {
+			tools = append(tools, e)
+		}
 	}
-	if d.Policy.DeleteEnabled() {
+	offer(config.FeatureServerCreate, entry{tool: create, handler: d.mutate("create_server", d.createServer), timeout: d.longTimeout()})
+	tools = append(tools, d.lifecycleTools(server, wait)...)
+	if d.Policy.Enabled(config.FeatureServerDelete) {
 		tools = append(tools, entry{tool: mutatingTool("delete_server",
-			"Deletes a server this server created, and by default its floating IP. confirm_name must repeat the server's name. A server that is already gone is a success.",
+			"Deletes a server this server created, by default with its floating IP and the ports and volumes made for it (and their data). Ports and volumes that existed before are never deleted. If something is to be kept or released, the server is stopped and it is detached first. confirm_name must repeat the server's name. A server that is already gone is a success.",
 			true, true, server,
 			mcp.WithString("confirm_name", mcp.Required(), mcp.Description("The exact name of the server, to confirm.")),
 			mcp.WithBoolean("delete_floating_ip", mcp.Description("Release the floating IP this server allocated for it (default true).")),
-			mcp.WithBoolean("delete_keypair", mcp.Description("Also delete its key pair if this server created it and no other server uses it (default false)."))),
-			handler: d.mutate("delete_server", d.deleteServer)})
+			mcp.WithBoolean("delete_keypair", mcp.Description("Also delete its key pair if this server created it and no other server uses it (default false).")),
+			mcp.WithBoolean("keep_ports", mcp.Description("Keep the ports made for this server (default false).")),
+			mcp.WithBoolean("keep_volumes", mcp.Description("Keep the volumes made for this server, with their data (default false)."))),
+			handler: d.mutate("delete_server", d.deleteServer), timeout: d.longTimeout()})
 	}
-	if d.Policy.FloatingIP() == nil {
+	if d.Policy.Enabled(config.FeatureServerFloatingIP) {
 		tools = append(tools,
 			entry{tool: mutatingTool("attach_floating_ip", "Gives a server this server created a floating IP.", false, true, server),
 				handler: d.mutate("attach_floating_ip", d.attachFloatingIP)},
@@ -88,6 +96,8 @@ type createPlan struct {
 	name, image, flavor, network string
 	// portRefs and volumeRefs are the existing ports and volumes the agent named.
 	portRefs, volumeRefs []string
+	// volumes are all the data disks, existing and new, in order.
+	volumes []volumeSpec
 	// freshNIC says that a new port is made, on network.
 	freshNIC      bool
 	key           keyPlan
@@ -115,7 +125,7 @@ func defaultOr(given, def, what, setting string) (string, error) {
 // parseCreate reads and checks the arguments against the policy, without
 // touching the cloud.
 func (d Deps) parseCreate(args arguments) (*createPlan, error) {
-	if err := args.only("name", "image", "flavor", "network", "key", "security_group", "ssh_source_cidr", "floating_ip", "volume_gb", "user_data", "metadata", "ports", "volumes", "wait", "dry_run"); err != nil {
+	if err := args.only("name", "image", "flavor", "network", "key", "security_group", "ssh_source_cidr", "floating_ip", "volume_gb", "user_data", "tags", "ports", "volumes", "wait", "dry_run"); err != nil {
 		return nil, err
 	}
 	var plan createPlan
@@ -126,11 +136,16 @@ func (d Deps) parseCreate(args arguments) (*createPlan, error) {
 	if plan.name, err = d.Policy.ServerName(name); err != nil {
 		return nil, err
 	}
-	if plan.portRefs, err = d.parseRefs(args, "ports", "port", d.Policy.ExistingPorts); err != nil {
+	if plan.portRefs, err = d.parseRefs(args, "ports", "port", d.eitherFeature(config.FeatureServerExistingPorts, config.FeaturePortCreate)); err != nil {
 		return nil, err
 	}
-	if plan.volumeRefs, err = d.parseRefs(args, "volumes", "volume", d.Policy.ExistingVolumes); err != nil {
+	if plan.volumes, err = d.parseVolumes(args); err != nil {
 		return nil, err
+	}
+	for _, v := range plan.volumes {
+		if v.ref != "" {
+			plan.volumeRefs = append(plan.volumeRefs, v.ref)
+		}
 	}
 	for _, f := range []struct {
 		key, def, what, setting string
@@ -160,7 +175,7 @@ func (d Deps) parseCreate(args arguments) (*createPlan, error) {
 	if plan.freshNIC {
 		nics++
 	}
-	if err := d.Policy.Attachments(nics, len(plan.volumeRefs)); err != nil {
+	if err := d.Policy.Attachments(nics, len(plan.volumes)); err != nil {
 		return nil, err
 	}
 	if plan.key, err = d.parseKey(args); err != nil {
@@ -207,7 +222,7 @@ func (d Deps) parseCreate(args arguments) (*createPlan, error) {
 		return nil, err
 	}
 	if plan.floating {
-		if err := d.Policy.FloatingIP(); err != nil {
+		if err := d.Policy.Require(config.FeatureServerFloatingIP); err != nil {
 			return nil, err
 		}
 		if d.Config.Defaults.FloatingIPNetwork == "" {
@@ -228,10 +243,13 @@ func (d Deps) parseCreate(args arguments) (*createPlan, error) {
 			return nil, err
 		}
 	}
-	if plan.metadata, err = args.strings("metadata"); err != nil {
+	if args["user_data"] != nil && slices.ContainsFunc(plan.volumes, func(v volumeSpec) bool { return v.mount != "" }) {
+		return nil, invalidArgf("mount_point and user_data cannot be combined: the mounts are done by user data this server writes")
+	}
+	if plan.metadata, err = args.strings("tags"); err != nil {
 		return nil, err
 	}
-	if err := d.Policy.Metadata(plan.metadata); err != nil {
+	if err := d.Policy.Tags(plan.metadata); err != nil {
 		return nil, err
 	}
 	if plan.wait, err = args.flag("wait", true); err != nil {
@@ -265,6 +283,9 @@ func (d Deps) parseKey(args arguments) (keyPlan, error) {
 			}
 			return keyPlan{mode: mode, name: name}, nil
 		case "import":
+			if err := d.Policy.Require(config.FeatureKeypairImport); err != nil {
+				return keyPlan{}, err
+			}
 			inner, isObject := value.(map[string]any)
 			if !isObject {
 				return keyPlan{}, invalidArgf(`key.import must be an object with name and public_key`)
@@ -291,6 +312,12 @@ func (d Deps) parseKey(args arguments) (keyPlan, error) {
 			}
 			return keyPlan{mode: mode, name: full, public: public}, nil
 		case "generate":
+			if d.CallerUID != nil {
+				return keyPlan{}, notAsService("key.generate")
+			}
+			if err := d.Policy.Require(config.FeatureKeypairCreate); err != nil {
+				return keyPlan{}, err
+			}
 			inner, isObject := value.(map[string]any)
 			if !isObject {
 				return keyPlan{}, invalidArgf(`key.generate must be an object with name and optionally type`)
@@ -336,6 +363,8 @@ type resolved struct {
 	volumes  []devstack.Volume
 	networks []devstack.Network
 	keyName  string
+	// ownSizes are the sizes of the volumes made for existing.
+	ownSizes []int
 	// existing is the managed server that already has the name and the spec.
 	existing *devstack.Server
 }
@@ -433,6 +462,17 @@ func (d Deps) resolve(ctx context.Context, plan *createPlan) (*resolved, error) 
 		if s.Name != plan.name {
 			continue
 		}
+		if d.managed(s) {
+			volumes, err := d.Client.Volumes(ctx)
+			if err != nil {
+				return nil, err
+			}
+			for _, v := range volumes {
+				if d.ownVolume(v, s.Name) {
+					res.ownSizes = append(res.ownSizes, v.SizeGB)
+				}
+			}
+		}
 		if !d.managed(s) || !d.sameSpec(s, plan, &res) {
 			return nil, conflictf("a server named %s already exists (%s) and it is not the one these arguments describe", plan.name, s.ID)
 		}
@@ -453,7 +493,21 @@ func (d Deps) resolve(ctx context.Context, plan *createPlan) (*resolved, error) 
 		return nil, conflictf("a key file named %s is already in the key directory: it is never overwritten", res.keyName)
 	}
 
-	if err := d.Policy.Capacity(d.usageOf(res.servers), policy.Request{VCPUs: res.flavor.VCPUs, RAMMB: res.flavor.RAMMB, VolumeGB: plan.volumeGB}); err != nil {
+	use := d.usageOf(res.servers)
+	sizes := newSizes(plan)
+	newGB := 0
+	for _, size := range sizes {
+		newGB += size
+	}
+	if plan.volumeGB > 0 || len(sizes) > 0 {
+		if err := d.resourceUsage(ctx, &use); err != nil {
+			return nil, err
+		}
+	}
+	if err := d.Policy.NewVolumes(use, len(sizes), newGB); err != nil {
+		return nil, err
+	}
+	if err := d.Policy.Capacity(use, policy.Request{VCPUs: res.flavor.VCPUs, RAMMB: res.flavor.RAMMB, VolumeGB: plan.volumeGB + newGB}); err != nil {
 		return nil, err
 	}
 	limits, err := d.Client.Limits(ctx)
@@ -475,6 +529,18 @@ func (d Deps) resolve(ctx context.Context, plan *createPlan) (*resolved, error) 
 	return &res, nil
 }
 
+// newSizes are the sizes of the volumes to be made, sorted.
+func newSizes(plan *createPlan) []int {
+	var out []int
+	for _, v := range plan.volumes {
+		if v.ref == "" {
+			out = append(out, v.sizeGB)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // sameSpec reports whether a server is what a plan describes, for the
 // idempotent answer: image, flavor, key pair and network.
 func (d Deps) sameSpec(s devstack.Server, plan *createPlan, res *resolved) bool {
@@ -482,6 +548,17 @@ func (d Deps) sameSpec(s devstack.Server, plan *createPlan, res *resolved) bool 
 		return false
 	}
 	if idList(portIDs(res.ports)) != idList(metadataIDs(s, portsMetadata)) || idList(volumeIDs(res.volumes)) != idList(metadataIDs(s, volumesMetadata)) {
+		return false
+	}
+	slices.Sort(res.ownSizes)
+	var mounts []string
+	for _, v := range plan.volumes {
+		if v.mount != "" {
+			mounts = append(mounts, v.mount)
+		}
+	}
+	slices.Sort(mounts)
+	if !slices.Equal(res.ownSizes, newSizes(plan)) || !slices.Equal(mounts, mountPaths(s)) {
 		return false
 	}
 	if s.ImageID != "" && s.ImageName != plan.image {
@@ -538,7 +615,7 @@ func (d Deps) createServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 			"server": plan.name, "image": plan.image, "flavor": plan.flavor, "network": plan.network,
 			"key": map[string]any{"mode": plan.key.mode, "name": res.keyName}, "security_group": plan.group,
 			"floating_ip": plan.floating, "volume_gb": plan.volumeGB,
-			"existing_ports": portIDs(res.ports), "existing_volumes": volumeIDs(res.volumes), "new_port": plan.freshNIC,
+			"existing_ports": portIDs(res.ports), "existing_volumes": volumeIDs(res.volumes), "new_volumes_gb": newSizes(plan), "new_port": plan.freshNIC,
 		}, "verdict": "allowed by the policy and the quotas"})
 	}
 
@@ -590,6 +667,12 @@ func (d Deps) createServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 	}
 
 	// the security group: only a new port has a use for it
+	groupID := ""
+	if plan.explicitGroup {
+		if groupID, err = d.Client.SecurityGroupID(ctx, plan.group); err != nil {
+			return rollback(err), nil
+		}
+	}
 	if plan.freshNIC && !plan.explicitGroup {
 		report("preparing the SSH security group")
 		access, err := d.Client.EnsureSSHAccess(ctx, plan.group, plan.sources)
@@ -603,6 +686,58 @@ func (d Deps) createServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 			undos = append(undos, undoStep{"SSH access in security group " + plan.group, func(c context.Context) error { return d.Client.RemoveSSHAccess(c, access) }})
 		}
 		if err != nil {
+			return rollback(err), nil
+		}
+		groupID = access.GroupID
+	}
+
+	// the port and the volumes made for the server: this server creates them,
+	// so that they can be kept, which Nova's own cannot
+	portList := portIDs(res.ports)
+	if plan.freshNIC {
+		report("creating the port")
+		port, err := d.Client.CreatePort(ctx, devstack.CreatePortOptions{
+			Name: plan.name + "-nic0", NetworkID: res.network.ID, SecurityGroupIDs: []string{groupID},
+			Tags: portTags(map[string]string{ownerKey: plan.name}),
+		})
+		if port != nil {
+			m.did("port", port.ID)
+			undos = append(undos, undoStep{"port " + port.ID, func(c context.Context) error { return d.Client.DeletePort(c, port.ID) }})
+			portList = append(portList, port.ID)
+		}
+		if err != nil {
+			return rollback(err), nil
+		}
+	}
+	var volumeList []string
+	var mounts []cloudinit.Mount
+	existing, created := 0, 0
+	for _, spec := range plan.volumes {
+		var id string
+		if spec.ref != "" {
+			id = res.volumes[existing].ID
+			existing++
+		} else {
+			report("creating a volume")
+			v, err := d.newVolume(ctx, volumePlan{
+				name: fmt.Sprintf("%s-vol%d", plan.name, created), volumeType: spec.volumeType, sizeGB: spec.sizeGB,
+				tags: map[string]string{ownerKey: plan.name},
+			}, m)
+			if err != nil {
+				return rollback(err), nil
+			}
+			created++
+			id = v.ID
+			undos = append(undos, undoStep{"volume " + id, func(c context.Context) error { return d.removeVolume(c, id) }})
+		}
+		volumeList = append(volumeList, id)
+		if spec.mount != "" {
+			mounts = append(mounts, cloudinit.Mount{VolumeID: id, Path: spec.mount, Filesystem: spec.filesystem})
+		}
+	}
+	userData := plan.userData
+	if len(mounts) > 0 {
+		if userData, err = cloudinit.UserData(mounts); err != nil {
 			return rollback(err), nil
 		}
 	}
@@ -623,13 +758,13 @@ func (d Deps) createServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 	if len(res.volumes) > 0 {
 		metadata[volumesMetadata] = idList(volumeIDs(res.volumes))
 	}
+	for i, mount := range mounts {
+		metadata[fmt.Sprint(mountMetadata, i)] = mount.VolumeID + ":" + mount.Path
+	}
 	options := devstack.CreateServerOptions{
 		Name: plan.name, ImageID: res.image.ID, FlavorID: res.flavor.ID, KeyName: res.keyName,
-		AvailabilityZone: d.Config.Defaults.AvailabilityZone, UserData: plan.userData,
-		Metadata: metadata, BootVolumeGB: plan.volumeGB, PortIDs: portIDs(res.ports), VolumeIDs: volumeIDs(res.volumes),
-	}
-	if plan.freshNIC {
-		options.NetworkID, options.SecurityGroup = res.network.ID, plan.group
+		AvailabilityZone: d.Config.Defaults.AvailabilityZone, UserData: userData,
+		Metadata: metadata, BootVolumeGB: plan.volumeGB, PortIDs: portList, VolumeIDs: volumeList,
 	}
 	id, err := d.Client.CreateServer(ctx, options)
 	if err != nil {
@@ -640,7 +775,12 @@ func (d Deps) createServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 	if len(res.ports)+len(res.volumes) > 0 {
 		label += " (its existing ports and volumes are released, not deleted)"
 	}
-	undos = append(undos, undoStep{label, func(c context.Context) error { return d.Client.DeleteServer(c, id) }})
+	undos = append(undos, undoStep{label, func(c context.Context) error {
+		if err := d.Client.DeleteServer(c, id); err != nil {
+			return err
+		}
+		return d.waitGone(c, id) // its ports and volumes are free only then
+	}})
 	var warnings []string
 	var server *devstack.Server
 	if plan.wait {
@@ -671,9 +811,10 @@ func (d Deps) createServer(ctx context.Context, req mcp.CallToolRequest, m *muta
 
 	if plan.floating && server.Status == "ACTIVE" {
 		report("allocating the floating IP")
+		// the address goes on the first existing port, else on the new one
 		port := ""
-		if len(res.ports) > 0 {
-			port = res.ports[0].ID // the first existing port is the one the address goes on
+		if len(portList) > 0 {
+			port = portList[0]
 		}
 		fip, err := d.Client.AttachFloatingIP(ctx, res.floatNet.ID, id, port)
 		if err != nil {
@@ -763,11 +904,7 @@ func (d Deps) createdAnswer(ctx context.Context, s devstack.Server, res *resolve
 		}
 		out["ansible_inventory"] = map[string]any{host.alias: entry}
 	}
-	sizes := map[string]int{}
-	for _, v := range res.volumes {
-		sizes[v.ID] = v.SizeGB
-	}
-	ports, volumes, more := d.attachmentsAnswer(ctx, s.ID, portIDs(res.ports), volumeIDs(res.volumes), sizes, res.networks)
+	ports, volumes, more := d.attachmentsAnswer(ctx, s, res.networks)
 	if len(ports) > 0 {
 		out["ports"] = ports
 	}
@@ -777,6 +914,9 @@ func (d Deps) createdAnswer(ctx context.Context, s devstack.Server, res *resolve
 	warnings = append(warnings, more...)
 	if len(res.ports) > 0 {
 		warnings = append(warnings, "the existing ports are attached as they are: their security groups and addresses are not changed by this server, so security_group and ssh_source_cidr do not apply to them")
+	}
+	if len(mountsOf(s)) > 0 {
+		warnings = append(warnings, "the volumes are mounted by cloud-init at first boot: ACTIVE does not mean mounted; get_console_log shows the outcome")
 	}
 	if len(warnings) > 0 {
 		out["warnings"] = warnings
@@ -803,172 +943,6 @@ func (d Deps) managedServer(ctx context.Context, args arguments) (*devstack.Serv
 	return s, nil
 }
 
-// power is start, stop and reboot.
-func (d Deps) power(verb string) mutateFunc {
-	return func(ctx context.Context, req mcp.CallToolRequest, m *mutation) (*mcp.CallToolResult, error) {
-		args := argsOf(req)
-		allowed := []string{"server", "wait", "dry_run"}
-		if verb == "reboot" {
-			allowed = append(allowed, "hard")
-		}
-		if err := args.only(allowed...); err != nil {
-			return fail(ctx, err), nil
-		}
-		wait, err := args.flag("wait", true)
-		if err != nil {
-			return fail(ctx, err), nil
-		}
-		dry, err := args.flag("dry_run", false)
-		if err != nil {
-			return fail(ctx, err), nil
-		}
-		hard, err := args.flag("hard", false)
-		if err != nil {
-			return fail(ctx, err), nil
-		}
-		s, err := d.managedServer(ctx, args)
-		if err != nil {
-			return fail(ctx, err), nil
-		}
-		defer d.locks.lock("server:" + s.Name)()
-		if s, err = d.Client.FindServer(ctx, s.ID); err != nil {
-			return fail(ctx, err), nil
-		}
-
-		action, target := devstack.Action(verb), "ACTIVE"
-		switch {
-		case verb == "start" && s.Status == "ACTIVE", verb == "stop" && s.Status == "SHUTOFF":
-			return ok(ctx, map[string]any{"id": s.ID, "name": s.Name, "status": s.Status, "changed": false})
-		case verb == "start" && s.Status == "SHUTOFF":
-		case verb == "stop" && s.Status == "ACTIVE":
-			target = "SHUTOFF"
-		case verb == "reboot" && s.Status == "ACTIVE":
-			if hard {
-				action = devstack.ActionHardReboot
-			}
-		default:
-			return fail(ctx, conflictf("a server in status %s cannot be asked to %s", sanitizeLine(s.Status, 20), verb)), nil
-		}
-		if dry {
-			return ok(ctx, map[string]any{"dry_run": true, "would": verb, "server": s.Name})
-		}
-		if err := d.Client.Do(ctx, s.ID, action); err != nil {
-			return fail(ctx, err), nil
-		}
-		m.did("server", s.ID)
-		answer := map[string]any{"id": s.ID, "name": s.Name, "status": s.Status, "changed": true}
-		if wait {
-			report := progressReporter(ctx, req)
-			waitCtx, cancel := context.WithTimeout(ctx, d.Policy.Wait(0))
-			last, err := d.Client.Wait(waitCtx, s.ID, d.PollInterval, func(s devstack.Server) bool { return s.Status == target },
-				func(s devstack.Server) { report("the server is " + s.Status) })
-			cancel()
-			switch {
-			case err != nil && ctx.Err() != nil:
-				return fail(ctx, err), nil
-			case err != nil && waitCtx.Err() != nil:
-				answer["warnings"] = []string{"the server had not reached " + target + " when the policy's wait limit ended: check get_server"}
-			case err != nil:
-				return fail(ctx, err), nil
-			default:
-				answer["status"] = last.Status
-			}
-		}
-		return ok(ctx, answer)
-	}
-}
-
-func (d Deps) deleteServer(ctx context.Context, req mcp.CallToolRequest, m *mutation) (*mcp.CallToolResult, error) {
-	args := argsOf(req)
-	if err := args.only("server", "confirm_name", "delete_floating_ip", "delete_keypair", "dry_run"); err != nil {
-		return fail(ctx, err), nil
-	}
-	confirm, err := args.text("confirm_name", true)
-	if err != nil {
-		return fail(ctx, err), nil
-	}
-	releaseFloating, err := args.flag("delete_floating_ip", true)
-	if err != nil {
-		return fail(ctx, err), nil
-	}
-	deleteKey, err := args.flag("delete_keypair", false)
-	if err != nil {
-		return fail(ctx, err), nil
-	}
-	dry, err := args.flag("dry_run", false)
-	if err != nil {
-		return fail(ctx, err), nil
-	}
-	s, err := d.managedServer(ctx, args)
-	if cloudErr, isCloud := err.(*devstack.Error); isCloud && cloudErr.Code == devstack.CodeNotFound {
-		return ok(ctx, map[string]any{"deleted": false, "already_absent": true})
-	}
-	if err != nil {
-		return fail(ctx, err), nil
-	}
-	if err := d.Policy.Confirm(confirm, s.Name); err != nil {
-		return fail(ctx, err), nil
-	}
-	defer d.locks.lock("server:" + s.Name)()
-	if dry {
-		return ok(ctx, map[string]any{"dry_run": true, "would_delete": map[string]any{"server": s.Name, "id": s.ID}})
-	}
-
-	answer := map[string]any{"id": s.ID, "name": s.Name}
-	var warnings []string
-	if releaseFloating && d.Policy.FloatingIP() == nil {
-		fip, err := d.Client.ServerFloatingIP(ctx, s.ID)
-		if err != nil {
-			return fail(ctx, err), nil
-		}
-		if fip != nil && fip.Managed {
-			if err := d.Client.DetachFloatingIP(ctx, *fip, true); err != nil {
-				return fail(ctx, err), nil
-			}
-			m.did("floating-ip", fip.ID)
-			answer["released_floating_ip"] = fip.Address
-		}
-	}
-	if err := d.Client.DeleteServer(ctx, s.ID); err != nil {
-		return fail(ctx, err), nil
-	}
-	m.did("server", s.ID)
-	answer["deleted"] = true
-	if released := metadataIDs(*s, portsMetadata); len(released) > 0 {
-		answer["released_ports"] = released
-	}
-	if released := metadataIDs(*s, volumesMetadata); len(released) > 0 {
-		answer["released_volumes"] = released
-	}
-
-	if deleteKey && s.KeyName != "" {
-		switch {
-		case !d.Policy.IsManagedName(s.KeyName):
-			warnings = append(warnings, "the key pair "+sanitizeLine(s.KeyName, 64)+" was not created by this server: kept")
-		case d.keyInUse(ctx, s):
-			warnings = append(warnings, "the key pair "+sanitizeLine(s.KeyName, 64)+" is used by another server: kept")
-		default:
-			if err := d.Client.DeleteKeypair(ctx, s.KeyName); err != nil {
-				warnings = append(warnings, "the key pair could not be deleted: "+describeMessage(err))
-				break
-			}
-			m.did("keypair", s.KeyName)
-			answer["deleted_keypair"] = s.KeyName
-			if keys.ValidateName(s.KeyName) == nil && d.localKeyExists(s.KeyName) {
-				if err := d.Keys.Remove(s.KeyName); err != nil {
-					warnings = append(warnings, "the local key files could not be removed")
-				} else {
-					m.did("key-files", s.KeyName)
-				}
-			}
-		}
-	}
-	if len(warnings) > 0 {
-		answer["warnings"] = warnings
-	}
-	return ok(ctx, answer)
-}
-
 func describeMessage(err error) string {
 	_, _, message := describe(err)
 	return message
@@ -992,7 +966,7 @@ func (d Deps) attachFloatingIP(ctx context.Context, req mcp.CallToolRequest, m *
 	if err != nil {
 		return fail(ctx, err), nil
 	}
-	if err := d.Policy.FloatingIP(); err != nil {
+	if err := d.Policy.Require(config.FeatureServerFloatingIP); err != nil {
 		return fail(ctx, err), nil
 	}
 	name := d.Config.Defaults.FloatingIPNetwork
@@ -1062,4 +1036,13 @@ func (d Deps) detachFloatingIP(ctx context.Context, req mcp.CallToolRequest, m *
 	}
 	m.did("floating-ip", current.ID)
 	return ok(ctx, map[string]any{"id": s.ID, "name": s.Name, "address": current.Address, "released": current.Managed, "changed": true})
+}
+
+// eitherFeature is the first of two features if neither is on, so that a
+// refusal names it, and whichever is on otherwise.
+func (d Deps) eitherFeature(first, second string) string {
+	if d.Policy.Enabled(second) {
+		return second
+	}
+	return first
 }

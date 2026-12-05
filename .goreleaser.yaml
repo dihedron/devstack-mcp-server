@@ -72,13 +72,23 @@ archives:
       {{- if .Arm }}{{ .Arm }}{{ end }}
       {{- if and .Amd64 (ne .Amd64 "v1") }}{{ .Amd64 }}{{ end }}
 
-# no service unit: MCP clients start the server over stdio
+# MCP clients start the server over stdio; the units are for running it as a
+# service, and are shipped disabled
 nfpms:
   - id: devstack-mcp-server
     package_name: devstack-mcp-server
     ids:
       - devstack-mcp-server
     bindir: /usr/bin
+    # the binary is set-group-ID devstack-mcp, so that the system configuration
+    # (root:devstack-mcp 0640) is readable by the server and not by its caller
+    contents:
+      - src: packaging/devstack-mcp.socket
+        dst: /usr/lib/systemd/system/devstack-mcp.socket
+      - src: packaging/devstack-mcp@.service
+        dst: /usr/lib/systemd/system/devstack-mcp@.service
+    scripts:
+      postinstall: packaging/postinstall.sh
     description: |
       devstack-mcp-server, an MCP server to create and manage virtual machines on a DevStack cloud.
     homepage: "https://github.com/dihedron/devstack-mcp-server"

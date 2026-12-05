@@ -1,6 +1,6 @@
 # Introduction
 
-devstack-mcp-server is a [Model Context Protocol](https://modelcontextprotocol.io) server that lets an AI agent create and manage virtual machines on **one project** of a DevStack (OpenStack) cloud. It exposes a small, typed set of tools instead of a shell with the `openstack` command and a full set of credentials: the agent can list what exists, create a machine with a way in over SSH, change its power state and delete it, and nothing else.
+devstack-mcp-server is a [Model Context Protocol](https://modelcontextprotocol.io) server that lets an AI agent create and manage virtual machines on **one project** of a DevStack (OpenStack) cloud. It exposes a small, typed set of tools instead of a shell with the `openstack` command and a full set of credentials: the agent can list what exists, create a machine with a way in over SSH, manage its life cycle, create and attach ports and volumes, tag them and delete them, each only if the operator switched it on.
 
 The result of creating a machine is enough for a person to take over with any tool: an address, a login name, the key to use, an `ssh` command line and an Ansible inventory entry.
 
@@ -20,8 +20,8 @@ This is the only document of the project. It covers, in order:
 
 The agent's choices are untrusted input. The server therefore applies the operator's policy before it calls the cloud, creates only what the policy allows, recognises its own resources by a mark and refuses to touch the others, and writes down every change. Secrets never leave the server: a private key is written to a file and only its path and fingerprint are returned.
 
-Three provisioning shapes combine freely in one call: everything created afresh, booted on pre-existing free network ports, and with pre-existing volumes attached as data disks. Pre-existing resources are never created, edited or deleted by the server, only attached and released.
+Three provisioning shapes combine freely in one call: everything created afresh, booted on pre-existing free network ports, and with pre-existing volumes attached as data disks. Pre-existing resources are never edited or deleted by the server, only attached and released.
 
 ## Scope of this release
 
-Version 0.1.0 serves one cloud and one project per process, over stdio. Section "Out of scope" of the specification lists what is left to later releases: an HTTP transport, several clouds per process, creating volumes and ports, booting from an existing volume, snapshots and host-key pinning. Until version 1.0.0 no backward compatibility is kept between releases.
+Version 0.1.0 serves one cloud and one project per process, over stdio. Section "Out of scope" of the specification lists what is left to later releases: an HTTP transport, several clouds per process, booting from an existing volume, resizing volumes, editing ports, snapshots and host-key pinning. Until version 1.0.0 no backward compatibility is kept between releases.

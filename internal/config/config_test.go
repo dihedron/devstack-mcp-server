@@ -18,7 +18,7 @@ func TestLoadValid(t *testing.T) {
 		t.Errorf("unexpected configuration: %+v", cfg)
 	}
 	// defaults the file does not set
-	if !cfg.Policy.AllowDelete || cfg.Policy.MaxWaitSeconds != 600 || cfg.Policy.MaxMutationsPerMinute != 30 {
+	if len(cfg.Features) != 0 || cfg.Policy.MaxWaitSeconds != 600 || cfg.Policy.MaxMutationsPerMinute != 30 {
 		t.Errorf("defaults not applied: %+v", cfg.Policy)
 	}
 }
@@ -38,8 +38,8 @@ func TestLoadRejects(t *testing.T) {
 		{"default flavor outside allow-list", "cloud: mycloud\ndefaults:\n  flavor: huge\npolicy:\n  allowed_flavors: [m1.small]\n", "defaults.flavor", 4},
 		{"default network outside allow-list", "cloud: mycloud\ndefaults:\n  network: dmz\npolicy:\n  allowed_networks: [private]\n", "defaults.network", 4},
 		{"bad CIDR", "cloud: mycloud\npolicy:\n  ssh_source_cidrs: [\"10.0.0.0/8\", \"not-a-cidr\"]\n", "policy.ssh_source_cidrs", 4},
-		{"world-open CIDR without the flag", "cloud: mycloud\npolicy:\n  ssh_source_cidrs: [\"0.0.0.0/0\"]\n", "allow_world_open_ssh", 4},
-		{"world-open IPv6 without the flag", "cloud: mycloud\npolicy:\n  ssh_source_cidrs: [\"::/0\"]\n", "allow_world_open_ssh", 4},
+		{"world-open CIDR without the flag", "cloud: mycloud\npolicy:\n  ssh_source_cidrs: [\"0.0.0.0/0\"]\n", "ssh.world_open", 4},
+		{"world-open IPv6 without the flag", "cloud: mycloud\npolicy:\n  ssh_source_cidrs: [\"::/0\"]\n", "ssh.world_open", 4},
 		{"bad name prefix", "cloud: mycloud\npolicy:\n  name_prefix: \"Bad Prefix\"\n", "policy.name_prefix", 4},
 		{"negative limit", "cloud: mycloud\npolicy:\n  max_servers: -1\n", "policy.max_servers", 4},
 		{"negative rate", "cloud: mycloud\npolicy:\n  max_mutations_per_minute: -1\n", "policy.max_mutations_per_minute", 4},
@@ -84,7 +84,7 @@ func TestLoadRejects(t *testing.T) {
 }
 
 func TestWorldOpenAllowedWithTheFlag(t *testing.T) {
-	_, path := fixture(t, "cloud: mycloud\npolicy:\n  allow_world_open_ssh: true\n  ssh_source_cidrs: [\"0.0.0.0/0\"]\n")
+	_, path := fixture(t, "cloud: mycloud\nfeatures:\n  ssh.world_open: true\npolicy:\n  ssh_source_cidrs: [\"0.0.0.0/0\"]\n")
 	if _, err := Load(path); err != nil {
 		t.Fatal(err)
 	}

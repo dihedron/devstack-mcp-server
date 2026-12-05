@@ -82,14 +82,11 @@ type CreateServerOptions struct {
 	Name     string
 	ImageID  string
 	FlavorID string
-	// NetworkID, if not empty, is a network to create a new port on.
-	NetworkID string
-	// PortIDs are existing ports to boot on, in order; VolumeIDs are existing
-	// volumes to attach. Neither is ever deleted with the server.
+	// PortIDs are the ports to boot on, in order; VolumeIDs are the data
+	// volumes to attach. Nova never deletes either with the server.
 	PortIDs          []string
 	VolumeIDs        []string
 	KeyName          string
-	SecurityGroup    string
 	AvailabilityZone string
 	UserData         string
 	Metadata         map[string]string
@@ -108,6 +105,8 @@ type Port struct {
 	MAC, Status string
 	// DeviceID and DeviceOwner say what the port is bound to.
 	DeviceID, DeviceOwner string
+	// Tags are text of the cloud: untrusted.
+	Tags []string
 }
 
 // Free reports whether nothing is bound to the port and it is down: only such
@@ -126,6 +125,8 @@ type Volume struct {
 	Multiattach bool
 	// Attached is how many servers it is attached to.
 	Attached int
+	// Metadata is text of the cloud: untrusted.
+	Metadata map[string]string
 }
 
 // Free reports whether the volume can be attached as a data disk: available,

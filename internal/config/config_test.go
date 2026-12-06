@@ -40,6 +40,8 @@ func TestLoadRejects(t *testing.T) {
 		{"bad CIDR", "cloud: mycloud\npolicy:\n  ssh_source_cidrs: [\"10.0.0.0/8\", \"not-a-cidr\"]\n", "policy.ssh_source_cidrs", 4},
 		{"world-open CIDR without the flag", "cloud: mycloud\npolicy:\n  ssh_source_cidrs: [\"0.0.0.0/0\"]\n", "ssh.world_open", 4},
 		{"world-open IPv6 without the flag", "cloud: mycloud\npolicy:\n  ssh_source_cidrs: [\"::/0\"]\n", "ssh.world_open", 4},
+		{"bad fixed IP range", "cloud: mycloud\npolicy:\n  allowed_fixed_ip_ranges: [\"nope\"]\n", "policy.allowed_fixed_ip_ranges", 4},
+		{"bad ingress CIDR", "cloud: mycloud\npolicy:\n  ingress_source_cidrs: [\"nope\"]\n", "policy.ingress_source_cidrs", 4},
 		{"bad ingress port", "cloud: mycloud\npolicy:\n  allowed_ingress_ports: [\"8080\", \"sctp/1\"]\n", "policy.allowed_ingress_ports", 4},
 		{"world-open ingress without the flag", "cloud: mycloud\npolicy:\n  ingress_source_cidrs: [\"0.0.0.0/0\"]\n", "ingress.world_open", 4},
 		{"bad name prefix", "cloud: mycloud\npolicy:\n  name_prefix: \"Bad Prefix\"\n", "policy.name_prefix", 4},

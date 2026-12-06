@@ -347,7 +347,7 @@ func (c *Config) validateLimits(add addIssue) {
 func (c *Config) validateLists(add addIssue) {
 	for _, cidr := range c.Policy.AllowedFixedIPRanges {
 		if _, err := netip.ParsePrefix(cidr); err != nil {
-			add("policy.allowed_fixed_ip_ranges", "%q is not a CIDR prefix", cidr)
+			add("policy.allowed_fixed_ip_ranges", notCIDR, cidr)
 		}
 	}
 	for _, dir := range c.Policy.AllowedMountPrefixes {
@@ -373,12 +373,15 @@ func checkRefs(add addIssue, path string, list []string) {
 	}
 }
 
+// notCIDR is the complaint about an entry of a list of CIDRs.
+const notCIDR = "%q is not a CIDR prefix"
+
 func (c *Config) validateSSHSources(add addIssue) {
 	for _, cidr := range c.Policy.SSHSourceCIDRs {
 		prefix, err := netip.ParsePrefix(cidr)
 		switch {
 		case err != nil:
-			add("policy.ssh_source_cidrs", "%q is not a CIDR prefix", cidr)
+			add("policy.ssh_source_cidrs", notCIDR, cidr)
 		case prefix.Bits() == 0 && !c.Features[FeatureSSHWorldOpen]:
 			add("policy.ssh_source_cidrs", "%q opens SSH to the world: enable the feature ssh.world_open to allow it", cidr)
 		}
@@ -396,7 +399,7 @@ func (c *Config) validateIngress(add addIssue) {
 		prefix, err := netip.ParsePrefix(cidr)
 		switch {
 		case err != nil:
-			add("policy.ingress_source_cidrs", "%q is not a CIDR prefix", cidr)
+			add("policy.ingress_source_cidrs", notCIDR, cidr)
 		case prefix.Bits() == 0 && !c.Features[FeatureIngressWorldOpen]:
 			add("policy.ingress_source_cidrs", "%q opens ports to the world: enable the feature ingress.world_open to allow it", cidr)
 		}

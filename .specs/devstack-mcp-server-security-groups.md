@@ -134,6 +134,8 @@ Egress rules; changing the groups of an existing server or port; server groups (
 | SG-11 | pass: a fresh agent made the two groups, the two VMs and a playbook; a request on 8080 returns a row read from the database. Checked afterwards from the DevStack VM: 5432 is closed from the floating network on both VMs, 8080 is closed on the database VM, SSH is open. A second run of the playbook changes nothing |
 | SG-12 | pass: Neutron accepts tags on security groups. It **deletes** a group that another group's rule names, silently removing those rules, so the refusal in the server (T-45) is what protects them |
 
+Before release 0.2.0, with the fixes below: the whole acceptance suite, `lab.sh service`, and, from new VMs, `lab.sh modes test` (agent runs included), `removal` and `rpm` pass.
+
 The playbook, inventory and instruction of SG-11 are in `test/lab/secgroups/`. The playbook as kept differs from the agent's in one place: the agent stored the database password under the home directory of the host (the instruction named no location); both now name a path in the lab state.
 
 Cleaning up after SG-11, on DevStack, the server refused to delete a group used by a port, and one named by another group's rule.

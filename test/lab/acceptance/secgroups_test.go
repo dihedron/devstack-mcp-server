@@ -6,8 +6,11 @@ package acceptance
 
 import (
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 )
@@ -17,6 +20,7 @@ import (
 func TestSecurityGroupsBetweenServers(t *testing.T) {
 	unchanged(t)
 	s := start(t)
+	deb, archive := netcheckAssets(t)
 	source := s.floatingSource()
 	group := func(name string, rule map[string]any) {
 		t.Helper()
@@ -51,18 +55,80 @@ func TestSecurityGroupsBetweenServers(t *testing.T) {
 	listen(db, 5432)
 	listen(web, 8080)
 
-	// from the host of the floating network
-	reach := func(address any, port int) error {
-		_, err := run("ssh", append(vmSSHArgs(), lab.env.SSH.User+"@"+lab.env.Devstack.IP,
-			fmt.Sprintf("curl -s -o /dev/null --max-time 8 http://%v:%d/", address, port))...)
+	dbIP, webIP := fmt.Sprint(db["fixed_ip"]), fmt.Sprint(web["fixed_ip"])
+	installNetcheck(t, db, deb)
+	installNetcheck(t, web, deb)
+
+	// the flows of the layout, from the machine that is the source of each
+	eventually(t, time.Minute, "web to reach the database", func() error {
+		_, err := flows(web, "open", bundle("web-open", "web reaches the database="+dbIP+":5432"), "web-open", t)
 		return err
+	})
+	if out, err := flows(web, "closed", bundle("web-closed", "web must not reach the database SSH port="+dbIP+":22", "web must not reach another port of the database="+dbIP+":8080"), "web-closed", t); err != nil || strings.Count(out, "blocked (timeout)") != 2 {
+		t.Errorf("web, closed flows: %v\n%s", err, out)
 	}
-	eventually(t, time.Minute, "8080 of the web server", func() error { return reach(web["address"], 8080) })
-	if reach(db["address"], 5432) == nil {
-		t.Error("5432 of the database answers outside the web group")
+	if out, err := flows(db, "closed", bundle("db-closed", "the database must not reach web="+webIP+":8080", "the database must not reach web SSH="+webIP+":22"), "db-closed", t); err != nil || strings.Count(out, "blocked (timeout)") != 2 {
+		t.Errorf("db, closed flows: %v\n%s", err, out)
 	}
-	// from the web server, over the fixed address
-	inGuest(t, web, time.Minute, fmt.Sprintf("curl -s -o /dev/null --max-time 8 http://%v:5432/", db["fixed_ip"]))
+	// SK-4: the checker tells a flow that is closed from one that is open or refused
+	if out, err := flows(db, "open", bundle("db-open", "an open flow that is closed="+webIP+":8080"), "db-open", t); err == nil || !strings.Contains(out+err.Error(), "FAIL") {
+		t.Errorf("an open check of a closed flow passed: %v\n%s", err, out)
+	}
+	if out, err := flows(web, "closed", bundle("web-leak", "a listener of the machine itself=127.0.0.1:8080"), "web-leak", t); err == nil || !strings.Contains(out+err.Error(), "LEAK") {
+		t.Errorf("a flow that connects counted as closed: %v\n%s", err, out)
+	}
+	if out, err := flows(web, "closed", bundle("web-refused", "a port with no listener=127.0.0.1:9"), "web-refused", t); err == nil || !strings.Contains(out+err.Error(), "refused") {
+		t.Errorf("a refusal counted as closed: %v\n%s", err, out)
+	}
+
+	// from outside: the host of the floating network, with the same checker
+	outside := func(mode, name, text string) (string, error) {
+		return hostRun(t, "", "cat > /tmp/ncl/"+name+".yaml", text, "PATH=/tmp/ncl:$PATH /tmp/ncl/check-flows.sh "+mode+" /tmp/ncl/"+name+".yaml 2>&1")
+	}
+	hostRun(t, archive, "rm -rf /tmp/ncl && mkdir -p /tmp/ncl && tar -xzf - -C /tmp/ncl netcheck", "", "")
+	hostRun(t, "../netcheck/check-flows.sh", "cat > /tmp/ncl/check-flows.sh && chmod +x /tmp/ncl/check-flows.sh", "", "")
+	t.Cleanup(func() {
+		_, _ = run("ssh", append(vmSSHArgs(), lab.env.SSH.User+"@"+lab.env.Devstack.IP, "rm -rf /tmp/ncl")...)
+	})
+	eventually(t, time.Minute, "8080 of the web server from outside", func() error {
+		_, err := outside("open", "out-open", bundle("out-open", "web 8080="+fmt.Sprint(web["address"])+":8080"))
+		return err
+	})
+	closed := bundle("out-closed", "web 5432="+fmt.Sprint(web["address"])+":5432", "db 5432="+fmt.Sprint(db["address"])+":5432", "db 8080="+fmt.Sprint(db["address"])+":8080")
+	if out, err := outside("closed", "out-closed", closed); err != nil || strings.Count(out, "blocked (timeout)") != 3 {
+		t.Errorf("from outside, closed flows: %v\n%s", err, out)
+	}
+}
+
+// hostRun runs a command on the host of the floating network (the DevStack VM),
+// with a local file or a text as its standard input, then, if there is one,
+// another command (the checker) whose output and error it returns.
+func hostRun(t *testing.T, file, command, text, then string) (string, error) {
+	t.Helper()
+	var stdin io.Reader
+	switch {
+	case file != "":
+		f, err := os.Open(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		stdin = f
+	case text != "":
+		stdin = strings.NewReader(text)
+	}
+	remote := command
+	if then != "" {
+		// the text goes in first, then the checker runs
+		remote = command + " && " + then
+	}
+	cmd := exec.Command("ssh", append(vmSSHArgs(), lab.env.SSH.User+"@"+lab.env.Devstack.IP, remote)...)
+	cmd.Stdin = stdin
+	out, err := cmd.CombinedOutput()
+	if err != nil && then == "" {
+		t.Fatalf("%s: %v: %s", command, err, out)
+	}
+	return string(out), err
 }
 
 // floatingSource is the CIDR the lab's policy lets rules be opened to.

@@ -44,6 +44,21 @@ signing-check:
 	@if [ -n "$(GPG_FINGERPRINT)" ] && [ ! -r "$(GPG_KEY_FILE)" ]; then echo "GPG_FINGERPRINT is set but GPG_KEY_FILE is not a readable key file" >&2; exit 1; fi
 	@if [ -z "$(GPG_FINGERPRINT)" ] && [ -n "$(GPG_KEY_FILE)" ]; then echo "GPG_KEY_FILE is set but GPG_FINGERPRINT is not" >&2; exit 1; fi
 
+# the page of the program is written in Markdown and built with the same pandoc
+# image as the Manual; the built page is committed, so that make man-check can
+# say when the two have drifted apart
+PANDOC_IMAGE := $(shell sed -n 's/^readonly PANDOC_IMAGE="\(.*\)"/\1/p' docs/build.sh)
+DOCS_ENGINE ?= $(shell command -v docker >/dev/null 2>&1 && echo docker || echo podman)
+
+.PHONY: man
+man: ## build docs/man/devstack-mcp-server.1 from its Markdown (needs docker or podman)
+	@$(DOCS_ENGINE) run --rm --user "$$(id -u):$$(id -g)" --volume "$(CURDIR):/data" --workdir /data $(PANDOC_IMAGE) \
+		--standalone --to man --output docs/man/devstack-mcp-server.1 docs/man/devstack-mcp-server.1.md
+
+.PHONY: man-check
+man-check: man ## fail when docs/man/devstack-mcp-server.1 is not what its Markdown builds
+	@git diff --exit-code -- docs/man/devstack-mcp-server.1 || { echo "docs/man/devstack-mcp-server.1 is stale: run make man and commit it" >&2; exit 1; }
+
 .PHONY: clean
 clean: ## clean the binary directory
 	@rm -rf dist build

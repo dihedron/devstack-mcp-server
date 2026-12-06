@@ -51,8 +51,8 @@ func portMetadata(tags []string) map[string]string {
 	return out
 }
 
-func portTags(tags map[string]string) []string {
-	out := []string{managedTag}
+func (d Deps) portTags(tags map[string]string) []string {
+	out := d.markTags([]string{managedTag})
 	for k, v := range tags {
 		out = append(out, k+"="+v)
 	}
@@ -256,7 +256,7 @@ func (d Deps) ensurePort(ctx context.Context, plan *portPlan, dry bool, m *mutat
 	if err != nil || dry {
 		return nil, false, err
 	}
-	opts := devstack.CreatePortOptions{Name: plan.name, NetworkID: network.ID, SecurityGroupIDs: groupIDs, Tags: portTags(plan.tags)}
+	opts := devstack.CreatePortOptions{Name: plan.name, NetworkID: network.ID, SecurityGroupIDs: groupIDs, Tags: d.portTags(plan.tags)}
 	if plan.fixedIP.IsValid() {
 		opts.FixedIP = plan.fixedIP.String()
 	}
@@ -282,7 +282,7 @@ func (d Deps) samePort(ctx context.Context, plan *portPlan, networkID string) (*
 		return nil, nil
 	}
 	p := existing[i]
-	if !d.managedPort(p) || p.NetworkID != networkID || (plan.fixedIP.IsValid() && !slices.Contains(p.FixedIPs, plan.fixedIP.String())) {
+	if !d.managedPort(p) || d.mayChange(tagMark(p.Tags)) != nil || p.NetworkID != networkID || (plan.fixedIP.IsValid() && !slices.Contains(p.FixedIPs, plan.fixedIP.String())) {
 		return nil, conflictf("a port named %s already exists (%s) and it is not the one these arguments describe", plan.name, p.ID)
 	}
 	if !plan.ensureSSH && len(plan.groups) > 0 {
@@ -370,7 +370,7 @@ func (d Deps) deletePort(ctx context.Context, req mcp.CallToolRequest, m *mutati
 		return fail(ctx, err), nil
 	}
 	defer d.locks.lock("port:" + p.ID)()
-	if err := d.Policy.Managed(d.managedPort(p)); err != nil {
+	if err := d.mayAct(d.managedPort(p), tagMark(p.Tags)); err != nil {
 		return fail(ctx, err), nil
 	}
 	if err := d.Policy.Confirm(confirm, p.Name); err != nil {
@@ -425,6 +425,7 @@ func (d Deps) newVolume(ctx context.Context, plan volumePlan, m *mutation) (*dev
 		metadata = map[string]string{}
 	}
 	metadata[policy.ManagedByKey] = policy.ManagedByValue
+	d.withMark(metadata)
 	created, err := d.Client.CreateVolume(ctx, plan.name, plan.sizeGB, plan.volumeType, metadata)
 	if err != nil {
 		return nil, err
@@ -497,7 +498,7 @@ func (d Deps) createVolume(ctx context.Context, req mcp.CallToolRequest, m *muta
 		if v.Name != plan.name {
 			continue
 		}
-		if !d.managedVolume(v) || v.SizeGB != plan.sizeGB || (plan.volumeType != "" && v.Type != plan.volumeType) {
+		if !d.managedVolume(v) || d.mayChange(v.Metadata[policy.UserKey]) != nil || v.SizeGB != plan.sizeGB || (plan.volumeType != "" && v.Type != plan.volumeType) {
 			return fail(ctx, conflictf("a volume named %s already exists (%s) and it is not the one these arguments describe", plan.name, v.ID)), nil
 		}
 		return ok(ctx, volumeAnswer(v, true))
@@ -558,7 +559,7 @@ func (d Deps) deleteVolume(ctx context.Context, req mcp.CallToolRequest, m *muta
 		return fail(ctx, err), nil
 	}
 	defer d.locks.lock("volume:" + v.ID)()
-	if err := d.Policy.Managed(d.managedVolume(v)); err != nil {
+	if err := d.mayAct(d.managedVolume(v), v.Metadata[policy.UserKey]); err != nil {
 		return fail(ctx, err), nil
 	}
 	if err := d.Policy.Confirm(confirm, v.Name); err != nil {
@@ -583,6 +584,7 @@ func (d Deps) deleteVolume(ctx context.Context, req mcp.CallToolRequest, m *muta
 type tagged struct {
 	id, name string
 	managed  bool
+	owner    string
 	tags     map[string]string
 	apply    func(ctx context.Context, set map[string]string, remove []string) error
 }
@@ -604,7 +606,7 @@ func (d Deps) taggedServer(ctx context.Context, ref string) (*tagged, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &tagged{s.ID, s.Name, d.managed(*s), s.Metadata, func(ctx context.Context, set map[string]string, remove []string) error {
+	return &tagged{s.ID, s.Name, d.managed(*s), s.Metadata[policy.UserKey], s.Metadata, func(ctx context.Context, set map[string]string, remove []string) error {
 		return d.Client.ChangeServerMetadata(ctx, s.ID, set, remove)
 	}}, nil
 }
@@ -618,7 +620,7 @@ func (d Deps) taggedVolume(ctx context.Context, ref string) (*tagged, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &tagged{v.ID, v.Name, d.managedVolume(v), v.Metadata, func(ctx context.Context, set map[string]string, remove []string) error {
+	return &tagged{v.ID, v.Name, d.managedVolume(v), v.Metadata[policy.UserKey], v.Metadata, func(ctx context.Context, set map[string]string, remove []string) error {
 		all := maps.Clone(v.Metadata)
 		if all == nil {
 			all = map[string]string{}
@@ -640,7 +642,7 @@ func (d Deps) taggedPort(ctx context.Context, ref string) (*tagged, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &tagged{p.ID, p.Name, d.managedPort(p), portMetadata(p.Tags), func(ctx context.Context, set map[string]string, remove []string) error {
+	return &tagged{p.ID, p.Name, d.managedPort(p), tagMark(p.Tags), portMetadata(p.Tags), func(ctx context.Context, set map[string]string, remove []string) error {
 		add, drop := portTagChanges(p.Tags, set, remove)
 		return d.Client.ChangePortTags(ctx, p.ID, add, drop)
 	}}, nil
@@ -708,7 +710,7 @@ func (d Deps) tagResource(ctx context.Context, req mcp.CallToolRequest, m *mutat
 	if err != nil {
 		return fail(ctx, err), nil
 	}
-	if err := d.Policy.Managed(r.managed); err != nil {
+	if err := d.mayAct(r.managed, r.owner); err != nil {
 		return fail(ctx, err), nil
 	}
 	result := userTags(r.tags)

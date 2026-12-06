@@ -113,8 +113,11 @@ type Policy struct {
 	IngressSourceCIDRs  []string `yaml:"ingress_source_cidrs"`
 	// MaxSecurityGroups and MaxRulesPerGroup bound the groups this server
 	// created and their ingress rules (0: no limit).
-	MaxSecurityGroups int `yaml:"max_security_groups"`
-	MaxRulesPerGroup  int `yaml:"max_rules_per_group"`
+	// Ownership says who may change a resource: "user" (the default) only the
+	// user who created it, "shared" any user of the project.
+	Ownership         string `yaml:"ownership"`
+	MaxSecurityGroups int    `yaml:"max_security_groups"`
+	MaxRulesPerGroup  int    `yaml:"max_rules_per_group"`
 	// MaxNICsPerServer and MaxVolumesPerServer bound the ports (new and
 	// existing) and the existing volumes of one server (0: no limit, though never
 	// more than 6, which is what the server's metadata can record).
@@ -156,6 +159,7 @@ func defaultConfig() *Config {
 			MaxMutationsPerMinute: 30,
 			MaxNICsPerServer:      4,
 			MaxVolumesPerServer:   4,
+			Ownership:             OwnershipUser,
 			MaxSecurityGroups:     10,
 			MaxRulesPerGroup:      20,
 		},
@@ -287,6 +291,9 @@ func (c *Config) validate(lines lineMap) []Issue {
 	c.validateLists(add)
 	c.validateSSHSources(add)
 	c.validateIngress(add)
+	if c.Policy.Ownership != OwnershipUser && c.Policy.Ownership != OwnershipShared {
+		add("policy.ownership", "must be %q or %q, got %q", OwnershipUser, OwnershipShared, c.Policy.Ownership)
+	}
 	return issues
 }
 
@@ -387,6 +394,12 @@ func (c *Config) validateSSHSources(add addIssue) {
 		}
 	}
 }
+
+// The values of policy.ownership.
+const (
+	OwnershipUser   = "user"
+	OwnershipShared = "shared"
+)
 
 // validateIngress checks the limits of the security group rules.
 func (c *Config) validateIngress(add addIssue) {

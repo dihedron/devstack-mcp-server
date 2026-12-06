@@ -263,7 +263,7 @@ policy:
   max_volume_gb: 20
   allowed_fixed_ip_ranges: ["10.10.0.0/24", "10.30.0.0/24"]
   ssh_source_cidrs: ["$FLOATING_CIDR", "10.30.0.0/24"]
-  allowed_ingress_ports: ["5432", "8080"]
+  allowed_ingress_ports: ["5432", "8080", "9000"]
   ingress_source_cidrs: ["$FLOATING_CIDR"]
   max_mutations_per_minute: 0
 audit:

@@ -70,7 +70,7 @@ func (cmd *Serve) Execute(args []string) error {
 
 	mcpServer := newMCPServer()
 	if err := tools.Register(mcpServer, tools.Deps{
-		Client: client, Policy: rules, Config: resolved.Config, Cloud: resolved.Cloud.Name, Keys: store, Audit: log, CallerUID: callerUID,
+		Client: client, Policy: rules, Config: resolved.Config, Cloud: resolved.Cloud.Name, Keys: store, Audit: log, CallerUID: callerUID, Owner: ownerMark(callerUID),
 	}); err != nil {
 		return fmt.Errorf("registering the tools: %w", err)
 	}

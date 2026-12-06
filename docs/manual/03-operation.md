@@ -34,6 +34,8 @@ Only the tools the policy allows are advertised: with the feature `server.delete
 
 Waiting tools send MCP progress notifications while the cloud works. A wait is bounded by `max_wait_seconds`: when it runs out the machine is **kept**, the call succeeds with status `BUILD` and a warning, and the machine shows in `list_servers`.
 
+The packages install the page `devstack-mcp-server(1)` (`man devstack-mcp-server`), and the archives carry it as `man/devstack-mcp-server.1`. It lists the commands, options, files and environment variables; this Manual is the full reference.
+
 ## The audit log
 
 Every call that created, changed or removed something, or rolled something back, appends one line of JSON to the audit file: time, request identifier, tool, arguments, outcome and the identifiers of the resources. Refusals, dry runs, reads and no-ops (a repeated `stop_server`) leave no line. When the server runs as a service, each line also holds `caller_uid`, the user who called. Cloud-init data and public keys appear as a length and a SHA-256 prefix. The file is created `0600` in a `0700` directory, and `serve` refuses to start if it cannot open it.

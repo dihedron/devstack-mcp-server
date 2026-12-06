@@ -129,7 +129,7 @@ func TestErrorAndPolicyCodes(t *testing.T) {
 
 func TestThreatsAndCommands(t *testing.T) {
 	doc := manual(t)
-	for i := 1; i <= 46; i++ {
+	for i := 1; i <= 54; i++ {
 		if id := "T-" + strconv.Itoa(i) + " "; !strings.Contains(doc, "| "+id) {
 			t.Errorf("the threat model lacks %s", id)
 		}
@@ -142,6 +142,21 @@ func TestThreatsAndCommands(t *testing.T) {
 	for _, v := range []string{"DEVSTACK_MCP_CONFIG", "DEVSTACK_MCP_SERVER_LOG_LEVEL", "DEVSTACK_MCP_SERVER_LOG_STREAM", "DEVSTACK_MCP_SERVER_DOTENV"} {
 		if !strings.Contains(doc, "`"+v+"`") {
 			t.Errorf("the Manual does not document %s", v)
+		}
+	}
+}
+
+// TestManPage: the page of the program, docs/man/devstack-mcp-server.1.md,
+// names every command and option of the command line, so that it cannot drift.
+func TestManPage(t *testing.T) {
+	data, err := os.ReadFile("man/devstack-mcp-server.1.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(data)
+	for _, w := range []string{"**serve**", "**connect**", "**config check**", "**config show**", "**cloud check**", "**version**", `**\--config**`, `**\--cloud**`, `**\--service**`, `**\--socket**`, `**\--verbose**`, `**\--dotenv**`, "DEVSTACK_MCP_CONFIG", "audit.jsonl"} {
+		if !strings.Contains(page, w) {
+			t.Errorf("the man page lacks %s", w)
 		}
 	}
 }

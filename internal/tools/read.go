@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"github.com/dihedron/devstack-mcp-server/internal/policy"
 	"strings"
 	"time"
 
@@ -161,6 +162,7 @@ type serverView struct {
 	KeyName        string   `json:"key_name,omitempty"`
 	Created        string   `json:"created,omitempty"`
 	Managed        bool     `json:"managed"`
+	Owner          string   `json:"owner"`
 	SecurityGroups []string `json:"security_groups,omitempty"`
 	// Untrusted holds the tags, which others can write.
 	Untrusted map[string]any `json:"untrusted,omitempty"`
@@ -170,7 +172,7 @@ func (d Deps) view(s devstack.Server, detailed bool) serverView {
 	v := serverView{
 		ID: sanitizeLine(s.ID, 64), Name: sanitizeLine(s.Name, maxName), Status: sanitizeLine(s.Status, 32),
 		Addresses: []string{}, Flavor: sanitizeLine(s.FlavorName, maxName), Image: sanitizeLine(s.ImageName, maxName),
-		KeyName: sanitizeLine(s.KeyName, maxName), Managed: d.managed(s),
+		KeyName: sanitizeLine(s.KeyName, maxName), Managed: d.managed(s), Owner: d.ownerOf(s.Metadata[policy.UserKey]),
 	}
 	if !s.Created.IsZero() {
 		v.Created = s.Created.UTC().Format(time.RFC3339)

@@ -113,7 +113,13 @@ func (d Deps) attachableGroups(ctx context.Context, refs []string) (ids, names [
 		found := d.matchGroups(all, ref)
 		allowed := d.Policy.ListedSecurityGroup(ref, def)
 		if len(found) == 1 {
-			allowed = allowed || d.managedGroup(found[0]) || d.Policy.ListedSecurityGroup(found[0].Name, def)
+			if d.managedGroup(found[0]) && !allowed {
+				if err := d.mayChange(tagMark(found[0].Tags)); err != nil {
+					return nil, nil, err
+				}
+				allowed = true
+			}
+			allowed = allowed || d.Policy.ListedSecurityGroup(found[0].Name, def)
 		}
 		if !allowed {
 			return nil, nil, &policy.Error{Code: policy.CodeDenied, Rule: "allowed_security_groups", Message: "the security group " + sanitizeLine(ref, 60) + " is not one this server created or the policy allows"}
@@ -138,6 +144,9 @@ func (d Deps) ownGroup(all []devstack.SecurityGroup, ref string) (*devstack.Secu
 	}
 	if !d.managedGroup(*g) {
 		return nil, &policy.Error{Code: policy.CodeNotManaged, Rule: "security_group", Message: "the security group " + sanitizeLine(g.Name, 60) + " is not one this server created and may change"}
+	}
+	if err := d.mayChange(tagMark(g.Tags)); err != nil {
+		return nil, err
 	}
 	return g, nil
 }
@@ -256,7 +265,7 @@ func (d Deps) listSecurityGroups(ctx context.Context, req mcp.CallToolRequest) (
 			continue
 		}
 		answer := groupAnswer(g, all)
-		answer["managed"], answer["ssh_group"] = managed, g.Name == def
+		answer["managed"], answer["ssh_group"], answer["owner"] = managed, g.Name == def, d.ownerOf(tagMark(g.Tags))
 		answer["untrusted"] = map[string]any{"description": sanitizeLine(g.Description, 200)}
 		list = append(list, answer)
 	}
@@ -326,7 +335,7 @@ func (d Deps) createSecurityGroup(ctx context.Context, req mcp.CallToolRequest, 
 	}
 	if existing >= 0 {
 		g := all[existing]
-		if !d.managedGroup(g) || !slices.Equal(ruleKeys(g.Rules), ruleKeys(rules)) {
+		if !d.managedGroup(g) || d.mayChange(tagMark(g.Tags)) != nil || !slices.Equal(ruleKeys(g.Rules), ruleKeys(rules)) {
 			return fail(ctx, conflictf("a security group named %s already exists (%s) and it is not the one these arguments describe", plan.name, g.ID)), nil
 		}
 		answer := groupAnswer(g, all)
@@ -360,7 +369,7 @@ func (d Deps) countGroups(all []devstack.SecurityGroup) (n int) {
 
 // makeGroup creates the group and its rules, or nothing.
 func (d Deps) makeGroup(ctx context.Context, name string, rules []devstack.SecurityRule, toSelf []bool, m *mutation) (*devstack.SecurityGroup, error) {
-	g, err := d.Client.CreateSecurityGroup(ctx, name, groupDescription, []string{managedTag})
+	g, err := d.Client.CreateSecurityGroup(ctx, name, groupDescription, d.markTags([]string{managedTag}))
 	if g != nil {
 		m.did(kindSecurityGroup, g.ID)
 	}

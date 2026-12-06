@@ -141,7 +141,7 @@ func TestTagResource(t *testing.T) {
 		}
 	}
 	p, _ := e.port("mcp-t1")
-	if len(p.Tags) != 3 || !slices.Contains(p.Tags, "managed-by=devstack-mcp-server") {
+	if len(p.Tags) != 4 || !slices.Contains(p.Tags, "mcp-user="+defaultOwner) || !slices.Contains(p.Tags, "managed-by=devstack-mcp-server") {
 		t.Errorf("port tags: %v", p.Tags)
 	}
 	if res := e.ok("list_servers", map[string]any{"tag": "a=2"}); !slices.Equal(res.names("servers"), []string{"mcp-t1"}) {

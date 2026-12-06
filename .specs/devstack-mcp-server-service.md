@@ -78,7 +78,7 @@ Assets: the project's credential, and what it can do. Trust boundary: the socket
 | S-8 | Connections exhaust the machine | `MaxConnections` |
 | S-9 | A caller evades the rate limit by reconnecting: the limit is per process | accepted: modes 1 and 2 have the same limit; quotas and policy limits are counted on the cloud and still hold |
 | S-10 | The service is compromised, exposing the project | hardening of 2.5; a credential limited to the project; the policy of the server does **not** protect here |
-| S-11 | A team member acts on another's resources | accepted: one team |
+| S-11 | A team member acts on another's resources | accepted: one team; since 0.3.0 not by default: `policy.ownership: user` keeps each user to their own resources (`devstack-mcp-server-owner.md`), and a team that shares sets `shared` |
 
 ## 4. Acceptance
 

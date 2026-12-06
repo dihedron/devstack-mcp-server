@@ -30,11 +30,11 @@ func portOwner(p devstack.Port) string { return portMetadata(p.Tags)[ownerKey] }
 // ownPort and ownVolume report whether a resource was made for the server of
 // this name; only what this server manages can be.
 func (d Deps) ownPort(p devstack.Port, server string) bool {
-	return d.managedPort(p) && portOwner(p) == server
+	return d.managedPort(p) && portOwner(p) == server && d.mayChange(tagMark(p.Tags)) == nil
 }
 
 func (d Deps) ownVolume(v devstack.Volume, server string) bool {
-	return d.managedVolume(v) && v.Metadata[ownerKey] == server
+	return d.managedVolume(v) && v.Metadata[ownerKey] == server && d.mayChange(v.Metadata[policy.UserKey]) == nil
 }
 
 // disownPort and disownVolume take the mark off: the resource now stays when

@@ -124,6 +124,8 @@ func (d Deps) resolvePorts(ctx context.Context, refs []string, networks []devsta
 			if err := d.Policy.Require(config.FeatureServerExistingPorts); err != nil {
 				return nil, err
 			}
+		} else if err := d.mayChange(tagMark(p.Tags)); err != nil {
+			return nil, err
 		}
 		if !d.managedPort(p) && !d.Policy.AllowsPort(p.ID, p.Name) {
 			return nil, &policy.Error{Code: policy.CodeDenied, Rule: "allowed_ports", Message: "the port " + p.ID + " is not one the policy lets you attach"}
@@ -162,6 +164,8 @@ func (d Deps) resolveVolumes(ctx context.Context, refs []string) ([]devstack.Vol
 			if err := d.Policy.Require(config.FeatureServerExistingVolumes); err != nil {
 				return nil, err
 			}
+		} else if err := d.mayChange(v.Metadata[policy.UserKey]); err != nil {
+			return nil, err
 		}
 		if !d.managedVolume(v) && !d.Policy.AllowsVolume(v.ID, v.Name) {
 			return nil, &policy.Error{Code: policy.CodeDenied, Rule: "allowed_volumes", Message: "the volume " + v.ID + " is not one the policy lets you attach"}
@@ -357,7 +361,7 @@ func (d Deps) listPorts(ctx context.Context, req mcp.CallToolRequest) (*mcp.Call
 		}
 		out = append(out, map[string]any{
 			"id": sanitizeLine(p.ID, 64), "network": sanitizeLine(network.Name, maxName), "fixed_ips": addresses,
-			"mac": sanitizeLine(p.MAC, 32), "status": sanitizeLine(p.Status, 32), "free": p.Free(), "managed": d.managedPort(p),
+			"mac": sanitizeLine(p.MAC, 32), "status": sanitizeLine(p.Status, 32), "free": p.Free(), "managed": d.managedPort(p), "owner": d.ownerOf(tagMark(p.Tags)),
 			"untrusted": map[string]any{"name": sanitizeLine(p.Name, maxName), "tags": userTags(portMetadata(p.Tags))},
 		})
 	}
@@ -384,7 +388,7 @@ func (d Deps) listVolumes(ctx context.Context, req mcp.CallToolRequest) (*mcp.Ca
 		}
 		out = append(out, map[string]any{
 			"id": sanitizeLine(v.ID, 64), "size_gb": v.SizeGB, "type": sanitizeLine(v.Type, maxName), "status": sanitizeLine(v.Status, 32),
-			"bootable": v.Bootable, "free": v.Free(), "managed": d.managedVolume(v),
+			"bootable": v.Bootable, "free": v.Free(), "managed": d.managedVolume(v), "owner": d.ownerOf(v.Metadata[policy.UserKey]),
 			"untrusted": map[string]any{"name": sanitizeLine(v.Name, maxName), "tags": userTags(v.Metadata)},
 		})
 	}

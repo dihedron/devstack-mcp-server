@@ -38,6 +38,7 @@ const (
 	FeatureSecurityGroupDelete   = "security_group.delete"
 	FeatureSecurityGroupRules    = "security_group.rules"
 	FeatureIngressWorldOpen      = "ingress.world_open"
+	FeatureManageOthers          = "manage.others"
 )
 
 // FeatureNames are all the features there are.
@@ -50,6 +51,7 @@ var FeatureNames = []string{
 	FeatureTagWrite, FeatureKeypairCreate, FeatureKeypairImport, FeatureKeypairDelete,
 	FeatureManageUnmanaged, FeatureSSHWorldOpen,
 	FeatureSecurityGroupCreate, FeatureSecurityGroupDelete, FeatureSecurityGroupRules, FeatureIngressWorldOpen,
+	FeatureManageOthers,
 }
 
 func knownFeature(name string) bool { return slices.Contains(FeatureNames, name) }

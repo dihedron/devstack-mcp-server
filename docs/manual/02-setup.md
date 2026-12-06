@@ -100,7 +100,7 @@ With `credentials.source: vault` register one SPIRE entry per user, with the sel
 
 ## Running as a service
 
-The server can instead run as its own user, `devstack-mcp`, under systemd. Users of the machine connect to it through a Unix socket and never have access to the cloud credential. All of them act as one team on one project: the cloud cannot tell them apart, and the server does not separate them from each other. The audit log records the uid of each caller. Nothing listens on the network.
+The server can instead run as its own user, `devstack-mcp`, under systemd. Users of the machine connect to it through a Unix socket and never have access to the cloud credential. All of them act on one project: the cloud cannot tell them apart, but the server can. By default (`policy.ownership: user`) each resource carries the user id of whoever created it and only that user changes it; a team that shares its machines sets `policy.ownership: shared`, and an operator's own agent can be given `manage.others`. The audit log records the uid of each caller. Nothing listens on the network.
 
 A machine has one system configuration, so use either this or the arrangement above, not both.
 

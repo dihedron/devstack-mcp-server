@@ -33,6 +33,8 @@ const (
 	CodeQuota Code = "quota_exceeded"
 	// CodeNotManaged is a refusal to act on a resource this server did not create.
 	CodeNotManaged Code = "not_managed"
+	// CodeNotOwner is a resource of another user.
+	CodeNotOwner Code = "not_owner"
 	// CodeConfirmation is a destructive call whose confirmation does not match.
 	CodeConfirmation Code = "confirmation_mismatch"
 	// CodeInvalid is an argument that is not acceptable whatever the policy.
@@ -45,6 +47,9 @@ const (
 	ManagedByKey = "managed-by"
 	// ManagedByValue is its value.
 	ManagedByValue = "devstack-mcp-server"
+	// UserKey is the metadata key, or the name of the tag, of the user who
+	// created a resource.
+	UserKey = ReservedMetadataPrefix + "user"
 	// ReservedMetadataPrefix is the prefix of the metadata keys the server owns.
 	ReservedMetadataPrefix = "mcp-"
 )
@@ -317,6 +322,19 @@ func (p *Policy) Managed(managed bool) error {
 		return nil
 	}
 	return &Error{Code: CodeNotManaged, Rule: featureRule + config.FeatureManageUnmanaged, Message: "this resource was not created by this server, and the policy does not allow acting on it"}
+}
+
+// PerUser reports whether each resource belongs to the user who created it.
+func (p *Policy) PerUser() bool { return p.cfg.Ownership != config.OwnershipShared }
+
+// Owner refuses to let the caller change a resource marked as another user's,
+// unless the operator allows it. A resource without a mark, made before marks
+// existed, is anybody's. The answer never names the other user.
+func (p *Policy) Owner(mark, caller string) error {
+	if !p.PerUser() || mark == "" || mark == caller || p.Enabled(config.FeatureManageOthers) {
+		return nil
+	}
+	return &Error{Code: CodeNotOwner, Rule: "ownership", Message: "this resource was created by another user, and the policy does not allow acting on it"}
 }
 
 // AllowedPublicKeyDirs are the directories a public key file may be read from.

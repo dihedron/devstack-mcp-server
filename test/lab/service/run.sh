@@ -18,7 +18,7 @@ remove() {
 	rm -rf /usr/lib/systemd/system/devstack-mcp.socket /usr/lib/systemd/system/devstack-mcp@.service \
 		/etc/systemd/system/devstack-mcp@.service.d /etc/devstack-mcp-server /var/lib/devstack-mcp-server \
 		/usr/bin/devstack-mcp-server
-	for user in svc-in svc-out devstack-mcp; do userdel -r "$user" 2>/dev/null || true; done
+	for user in svc-in svc-in2 svc-out devstack-mcp; do userdel -r "$user" 2>/dev/null || true; done
 	groupdel devstack-mcp-users 2>/dev/null || true
 	groupdel devstack-mcp 2>/dev/null || true
 	systemctl daemon-reload
@@ -37,7 +37,9 @@ printf '[Service]\nLoadCredential=clouds.yaml:/etc/devstack-mcp-server/clouds.ya
 	>/etc/systemd/system/devstack-mcp@.service.d/credentials.conf
 useradd -m svc-in
 useradd -m svc-out
+useradd -m svc-in2
 usermod -aG devstack-mcp-users svc-in
+usermod -aG devstack-mcp-users svc-in2
 systemctl daemon-reload
 systemctl enable --now devstack-mcp.socket
 install -m 0644 client.py /tmp/devstack-mcp-client.py
@@ -58,6 +60,14 @@ jq -e '.error and (.text | contains("service"))' <<<"$(line 3)" >/dev/null || fa
 jq -e '.error and (.text | contains("service"))' <<<"$(line 4)" >/dev/null || fail "SV-3: public_key_path"
 jq -e '.error == false' <<<"$(line 5)" >/dev/null || fail "SV-6: delete_server"
 pass "SV-1, SV-3, SV-6: a member of devstack-mcp-users creates and deletes a VM"
+
+# OW-10: a second member of the group cannot change the first one's VM
+own="mcp-own-$$"
+out="$(client svc-in create_server "{\"name\":\"$own\",\"key\":{\"import\":{\"name\":\"$own\",\"public_key\":\"$key\"}}}")" || fail "OW-10: create_server: $out"
+foreign="$(client svc-in2 delete_server "{\"server\":\"$own\",\"confirm_name\":\"$own\"}")" || fail "OW-10: the session: $foreign"
+jq -se 'map(select(type == "object" and has("tool"))) | .[0].error == true and (.[0].text | contains("not_owner"))' <<<"$foreign" >/dev/null || fail "OW-10: svc-in2 deleted or was refused otherwise: $foreign"
+client svc-in delete_server "{\"server\":\"$own\",\"confirm_name\":\"$own\",\"delete_keypair\":true}" >/dev/null || fail "OW-10: the owner could not delete"
+pass "OW-10: another member is refused (not_owner), the owner deletes"
 
 jq -se --argjson uid "$(id -u svc-in)" 'length >= 2 and all(.caller_uid == $uid)' \
 	/var/lib/devstack-mcp-server/.local/state/devstack-mcp-server/audit.jsonl >/dev/null || fail "SV-4: caller_uid"

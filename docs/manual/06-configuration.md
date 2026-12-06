@@ -39,6 +39,7 @@ The policy file is strict: unknown keys, a default outside its allow-list, a `ke
 | `policy.allowed_security_groups` | none | existing groups a new server or port may have, besides the SSH group and those the server created |
 | `policy.allowed_ingress_ports` | none | what a rule may open: `8080`, `8000-8999`, `udp/53`, `icmp`; a port without a protocol is TCP; empty allows **nothing** |
 | `policy.ingress_source_cidrs` | none | the CIDRs a rule may be opened to; empty means only other groups of the server |
+| `policy.ownership` | `user` | `user`: only the user who created a resource changes it; `shared`: any user of the project does, as before 0.3.0 |
 | `policy.max_security_groups` | 10 | groups the server created |
 | `policy.max_rules_per_group` | 20 | ingress rules of one of them |
 | `policy.allowed_fixed_ip_ranges` | none | CIDRs a chosen address must be in |
@@ -92,6 +93,7 @@ The policy file is strict: unknown keys, a default outside its allow-list, a `ke
 | `keypair.import` | `import_keypair` and imported keys |
 | `keypair.delete` | `delete_keypair` |
 | `manage.unmanaged` | acting on resources the server did not create |
+| `manage.others` | acting on resources another user created (with `policy.ownership: user`) |
 | `ssh.world_open` | `0.0.0.0/0` and `::/0` as SSH sources |
 
 ## clouds.yaml

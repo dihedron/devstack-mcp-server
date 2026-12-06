@@ -85,6 +85,23 @@ vm_cycle() {
 	}
 }
 
+# foreign_delete USER OTHER serve|connect: USER makes a VM, OTHER may not delete
+# it (OW-10, OW-11), and USER may.
+foreign_delete() {
+	local user="$1" other="$2" flag=() name="mcp-own-$RANDOM" out ok=0
+	[[ "$3" == serve ]] && flag=(--serve)
+	as "$user" python3 /opt/modes/client.py "${flag[@]}" \
+		create_server "{\"name\":\"$name\",\"key\":{\"import\":{\"name\":\"$name\",\"public_key\":\"$(cat /opt/modes/key.pub)\"}}}" >/dev/null || return 1
+	out="$(as "$other" python3 /opt/modes/client.py "${flag[@]}" delete_server "{\"server\":\"$name\",\"confirm_name\":\"$name\"}")" || true
+	jq -se 'map(select(type == "object" and has("tool"))) | length == 1 and .[0].error == true and (.[0].text | contains("not_owner"))' <<<"$out" >/dev/null || {
+		cut -c1-400 <<<"$out"
+		ok=1
+	}
+	as "$user" python3 /opt/modes/client.py "${flag[@]}" \
+		delete_server "{\"server\":\"$name\",\"confirm_name\":\"$name\",\"delete_keypair\":true}" >/dev/null || return 1
+	return "$ok"
+}
+
 # wait_identity USER: SPIRE takes some seconds to learn a new entry.
 wait_identity() {
 	local _
@@ -159,6 +176,7 @@ mode1() {
 		as "$user" sh -c 'umask 077; cat >~/.config/devstack-mcp-server/config.yaml' <policy.yaml
 		check "MD-1: $user creates and deletes a VM" vm_cycle "$user" serve
 	done
+	check "OW-11: bob cannot delete alice's VM, alice can" foreign_delete alice bob serve
 	refuse "MD-1: alice cannot read bob's file" as alice cat /home/bob/.config/openstack/clouds.yaml
 	refuse "MD-1: bob cannot read alice's file" as bob cat /home/alice/.config/openstack/clouds.yaml
 }

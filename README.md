@@ -21,6 +21,7 @@ This is a personal project, meant to ease the integration of development tools a
 - creates, deletes, tags, attaches and detaches network ports (also on provider networks) and data volumes;
 - switches each feature on or off in a configuration file, which on a shared machine the agent cannot read, and can take its credentials from OpenBao with its SPIFFE identity;
 - obeys an operator policy (allow-lists, limits, SSH sources, rate limit), rolls back what a failed call created, and audits every change.
+- keeps the users of one project apart: each resource carries the user id of its creator and only that user changes it (unless the operator allows otherwise);
 
 ## Quick start
 
@@ -48,6 +49,7 @@ Claude Code (`.mcp.json`) and Claude Desktop (`claude_desktop_config.json`):
 make            # lint and build
 go test ./...   # tests
 make docs       # the Manual, in build/docs (needs docker or podman)
+make man        # docs/man/devstack-mcp-server.1 from its Markdown (docker or podman); man-check fails when it is stale
 make help       # all targets
 ```
 

@@ -9,6 +9,7 @@
 | `quota_exceeded` | a policy limit or the cloud's quota would be exceeded |
 | `not_found` | the resource does not exist |
 | `not_managed` | the resource is not the server's own and `manage.unmanaged` is off |
+| `not_owner` | the resource was created by another user and `manage.others` is off; the answer never names that user |
 | `conflict` | the name or resource is taken, or was taken meanwhile |
 | `confirmation_mismatch` | `confirm_name` is not the real name |
 | `timeout` | a wait ran out |
@@ -32,7 +33,7 @@ The adversaries are a prompt-injected or confused agent, which is the principal 
 | T-2 | TLS downgrade or interception | verification on; `verify: false` refused without the operator flag; endpoints only from the authenticated catalog |
 | T-3 | private key reaching the model, transcripts or logs | keys go to a `0600` file and only path and fingerprint are returned; text containing `PRIVATE KEY` is refused and not echoed |
 | T-4 | prompt injection through names, metadata and console output | untrusted fields are delimited, truncated and stripped of control characters; no tool takes another tool's output as a command |
-| T-5 | acting on resources that are not the agent's | the ownership mark; mutations refuse unmanaged resources; `confirm_name` is compared with the real name |
+| T-5 | acting on resources that are not the agent's | the ownership mark, and the owner mark per user (T-47 to T-54); mutations refuse unmanaged resources; `confirm_name` is compared with the real name |
 | T-6 | cost or capacity exhaustion | counted limits, allow-lists, a rate limit and the cloud's quotas |
 | T-7 | SSH opened to the world | SSH only from `ssh_source_cidrs`, also through general rules; world-open refused unless allowed |
 | T-8 | code execution through cloud-init data | disabled by default; size limit; never logged, only length and digest |
@@ -74,6 +75,14 @@ The adversaries are a prompt-injected or confused agent, which is the principal 
 | T-44 | exhaustion of groups and rules | `max_security_groups`, `max_rules_per_group`, rate limit |
 | T-45 | a delete silently changing another machine's access | refused while the group is used or referenced |
 | T-46 | instructions hidden in group names or descriptions | returned as untrusted; descriptions are never written from the agent's text |
+| T-47 | a user, or an injected agent of that user, changes another user's machines | the owner mark is checked in every mutating tool; `not_owner` |
+| T-48 | a project member writes the mark straight to the cloud | accepted: the guard is in the server, not in the cloud |
+| T-49 | the mark is forged through a tool | `mcp-user` is a reserved key: no tool sets, changes or removes it |
+| T-50 | a recycled user id inherits the resources of its previous holder | accepted: the operator deletes the resources of a removed account |
+| T-51 | a caller names another user's group in a rule or on a machine | only groups the caller owns, or the policy lists |
+| T-52 | key pairs are not separated: another user deletes a key pair no machine uses | accepted: a key pair that a machine uses is kept; one that no machine uses can be deleted by any user of the same prefix |
+| T-53 | one user fills the names, quotas or rules | accepted: the limits are those of the project and of the rate limit; one prefix and one set of limits per user, if needed |
+| T-54 | the user is unknown, so every resource looks foreign or mine | the server does not start with `ownership: user` and no identity; in service mode the user id comes from the kernel, never from a request |
 
 :::
 

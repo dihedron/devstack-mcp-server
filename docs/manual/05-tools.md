@@ -11,10 +11,10 @@ Names are `snake_case` verbs. Every tool carries the MCP annotations `readOnlyHi
 | `list_images` | `name?` | name, id, status, minimum disk and RAM, `ssh_user` if configured; only the images the policy allows |
 | `list_flavors` | | name, id, vCPUs, RAM, disk; only the allowed ones |
 | `list_networks` | | name, id, subnets, `external`; only the allowed ones |
-| `list_ports` | `free_only?` (default true) | id, network, fixed IPs, MAC, status, `free`, `managed`, and untrusted name and tags; offered with any port feature or `server.existing_ports` |
-| `list_volumes` | `free_only?` (default true) | id, size, type, status, `bootable`, `free`, `managed`, and untrusted name and tags; offered with any volume feature or `server.existing_volumes` |
+| `list_ports` | `free_only?` (default true) | id, network, fixed IPs, MAC, status, `free`, `managed`, `owner`, and untrusted name and tags; offered with any port feature or `server.existing_ports` |
+| `list_volumes` | `free_only?` (default true) | id, size, type, status, `bootable`, `free`, `managed`, `owner`, and untrusted name and tags; offered with any volume feature or `server.existing_volumes` |
 | `list_keypairs` | | name, type, fingerprint, `managed`; never key material |
-| `list_servers` | `managed_only?` (default true), `status?`, `tag?` (`key` or `key=value`) | id, name, status, addresses, flavour, image, key, creation time, `managed` |
+| `list_servers` | `managed_only?` (default true), `status?`, `tag?` (`key` or `key=value`) | id, name, status, addresses, flavour, image, key, creation time, `managed`, `owner` |
 | `get_server` | `server` (name or id) | the above plus fault message, security groups, floating IP and, for managed machines, `ports` and `volumes` with their mount points |
 | `get_console_log` | `server`, `lines?` (default 50, at most 500) | the last lines, marked untrusted |
 | `get_quota` | | the cloud's limits with usage, the policy limits with usage, `attached_existing` |

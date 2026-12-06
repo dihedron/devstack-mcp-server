@@ -74,7 +74,21 @@ func newServiceEnv(t *testing.T, mutate func(*config.Config), callerUID *uint32)
 	if mutate != nil {
 		mutate(cfg)
 	}
+	return connect(t, fake, cfg, keyDir, callerUID, defaultOwner)
+}
 
+// defaultOwner is the user of the tests that do not care.
+const defaultOwner = "uid-1001"
+
+// as is the same cloud and policy seen by another user.
+func (e *env) as(owner string) *env {
+	e.t.Helper()
+	return connect(e.t, e.fake, e.cfg, e.keyDir, nil, owner)
+}
+
+// connect makes the tools for a user over a cloud and a policy.
+func connect(t *testing.T, fake *fakecloud.Cloud, cfg *config.Config, keyDir string, callerUID *uint32, owner string) *env {
+	t.Helper()
 	cloud := &config.Cloud{Name: "test", Auth: config.Auth{
 		AuthURL: fake.AuthURL(), Username: fakecloud.DefaultUser, Password: config.Secret(fakecloud.DefaultPassword),
 		UserDomainName: fakecloud.DefaultDomain, ProjectName: fakecloud.DefaultProject,
@@ -98,7 +112,7 @@ func newServiceEnv(t *testing.T, mutate func(*config.Config), callerUID *uint32)
 	}
 	t.Cleanup(func() { _ = log.Close() })
 	srv := server.NewMCPServer("test", "0")
-	if err := Register(srv, Deps{Client: cl, Policy: pol, Config: cfg, Cloud: "test", Keys: store, Audit: log, PollInterval: 5 * time.Millisecond, CallerUID: callerUID}); err != nil {
+	if err := Register(srv, Deps{Client: cl, Policy: pol, Config: cfg, Cloud: "test", Keys: store, Audit: log, PollInterval: 5 * time.Millisecond, CallerUID: callerUID, Owner: owner}); err != nil {
 		t.Fatal(err)
 	}
 	session, err := client.NewInProcessClient(srv)

@@ -28,6 +28,8 @@ type Entry struct {
 	Cloud string `json:"cloud"`
 	// CallerUID is the user who called, when the server runs as a service.
 	CallerUID *uint32 `json:"caller_uid,omitempty"`
+	// Owner is the mark of the user who called.
+	Owner string `json:"owner,omitempty"`
 	// Outcome is "ok" or the error code.
 	Outcome string `json:"outcome"`
 	// Arguments are the arguments, with anything secret or large elided.

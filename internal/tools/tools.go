@@ -49,6 +49,9 @@ type Deps struct {
 	// CallerUID, when not nil, says the server runs as a service for this user:
 	// it then neither generates private keys nor reads files for the caller.
 	CallerUID *uint32
+	// Owner is the mark of the user who calls ("uid-1000"), written on what
+	// this call creates; empty when the platform gives none.
+	Owner string
 	// PollInterval is how often a waiting tool looks at the server (default 2 s).
 	PollInterval time.Duration
 
@@ -59,6 +62,9 @@ type Deps struct {
 // Register adds the tools to the MCP server. A tool the policy rules out is not
 // registered at all.
 func Register(s *server.MCPServer, d Deps) error {
+	if d.Policy.PerUser() && d.Owner == "" {
+		return errors.New("policy.ownership is \"user\" and the caller's identity is unknown: set policy.ownership to \"shared\" or run where the user id is known")
+	}
 	if d.Client == nil || d.Policy == nil || d.Config == nil || d.Keys == nil {
 		return errors.New("the tools need a client, a policy, a configuration and a key store")
 	}

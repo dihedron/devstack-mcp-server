@@ -558,7 +558,7 @@ func (d Deps) resolveExisting(ctx context.Context, plan *createPlan, res *resolv
 			}
 		}
 	}
-	if !managed || !d.sameSpec(s, plan, res) {
+	if !managed || d.mayChange(s.Metadata[policy.UserKey]) != nil || !d.sameSpec(s, plan, res) {
 		return conflictf("a server named %s already exists (%s) and it is not the one these arguments describe", plan.name, s.ID)
 	}
 	res.existing = &res.servers[i]
@@ -878,7 +878,7 @@ func (c *creation) port(ctx context.Context, groupIDs []string) ([]string, error
 	c.report("creating the port")
 	port, err := c.d.Client.CreatePort(ctx, devstack.CreatePortOptions{
 		Name: c.plan.name + "-nic0", NetworkID: c.res.network.ID, SecurityGroupIDs: groupIDs,
-		Tags: portTags(map[string]string{ownerKey: c.plan.name}),
+		Tags: c.d.portTags(map[string]string{ownerKey: c.plan.name}),
 	})
 	if port != nil {
 		c.m.did("port", port.ID)
@@ -920,8 +920,8 @@ func (c *creation) volumes(ctx context.Context) (list []string, mounts []cloudin
 
 // serverMetadata is the metadata of the new server: the agent's tags and what
 // this server needs to know of it later.
-func serverMetadata(plan *createPlan, res *resolved, mounts []cloudinit.Mount) map[string]string {
-	metadata := map[string]string{}
+func (d Deps) serverMetadata(plan *createPlan, res *resolved, mounts []cloudinit.Mount) map[string]string {
+	metadata := d.withMark(map[string]string{})
 	maps.Copy(metadata, plan.metadata)
 	metadata[policy.ManagedByKey] = policy.ManagedByValue
 	if plan.volumeGB > 0 {
@@ -952,7 +952,7 @@ func (c *creation) boot(ctx context.Context, portList, volumeList []string, moun
 		}
 	}
 	c.report("creating the server")
-	metadata := serverMetadata(c.plan, c.res, mounts)
+	metadata := c.d.serverMetadata(c.plan, c.res, mounts)
 	id, err := c.d.Client.CreateServer(ctx, devstack.CreateServerOptions{
 		Name: c.plan.name, ImageID: c.res.image.ID, FlavorID: c.res.flavor.ID, KeyName: c.res.keyName,
 		AvailabilityZone: c.d.Config.Defaults.AvailabilityZone, UserData: userData,
@@ -1136,7 +1136,7 @@ func (d Deps) managedServer(ctx context.Context, args arguments) (*devstack.Serv
 	if err != nil {
 		return nil, err
 	}
-	if err := d.Policy.Managed(d.managed(*s)); err != nil {
+	if err := d.mayAct(d.managed(*s), s.Metadata[policy.UserKey]); err != nil {
 		return nil, err
 	}
 	return s, nil

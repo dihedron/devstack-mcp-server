@@ -87,7 +87,7 @@ func (d Deps) mutate(tool string, run mutateFunc) handler {
 			}
 			entry := audit.Entry{
 				Tool: tool, Cloud: d.Cloud, Outcome: "ok", Arguments: auditArguments(args),
-				Resources: m.resources, RolledBack: m.rolledBack, CallerUID: d.CallerUID,
+				Resources: m.resources, RolledBack: m.rolledBack, CallerUID: d.CallerUID, Owner: d.Owner,
 			}
 			if state := stateFrom(ctx); state != nil {
 				entry.RequestID, entry.Outcome = state.requestID, state.outcome

@@ -107,6 +107,8 @@ type Port struct {
 	DeviceID, DeviceOwner string
 	// Tags are text of the cloud: untrusted.
 	Tags []string
+	// SecurityGroups are the ids of the groups of the port.
+	SecurityGroups []string
 }
 
 // Free reports whether nothing is bound to the port and it is down: only such

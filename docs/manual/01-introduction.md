@@ -24,4 +24,4 @@ Three provisioning shapes combine freely in one call: everything created afresh,
 
 ## Scope of this release
 
-Version 0.1.0 serves one cloud and one project per process, over stdio. Section "Out of scope" of the specification lists what is left to later releases: an HTTP transport, several clouds per process, booting from an existing volume, resizing volumes, editing ports, snapshots and host-key pinning. Until version 1.0.0 no backward compatibility is kept between releases.
+Version 0.2.0 serves one cloud and one project per process, over stdio. Section "Out of scope" of the specification lists what is left to later releases: an HTTP transport, several clouds per process, booting from an existing volume, resizing volumes, editing ports, snapshots and host-key pinning. Until version 1.0.0 no backward compatibility is kept between releases.

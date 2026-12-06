@@ -96,8 +96,8 @@ type Policy struct {
 	MaxVolumes int `yaml:"max_volumes"`
 	MaxPorts   int `yaml:"max_ports"`
 	// AllowedVolumeTypes are the types a new volume may have (empty: the
-	// cloud's default only); AllowedSecurityGroups those of a new port (empty:
-	// the configured one only); AllowedFixedIPRanges where a chosen address
+	// cloud's default only); AllowedSecurityGroups the existing groups a new
+	// server or port may have besides the configured one; AllowedFixedIPRanges where a chosen address
 	// must be (empty: none may be chosen).
 	AllowedVolumeTypes    []string `yaml:"allowed_volume_types"`
 	AllowedSecurityGroups []string `yaml:"allowed_security_groups"`
@@ -106,6 +106,15 @@ type Policy struct {
 	// mounted.
 	AllowedMountPrefixes []string `yaml:"allowed_mount_prefixes"`
 	AllowedVolumes       []string `yaml:"allowed_volumes"`
+	// AllowedIngressPorts are what a security group rule may open ("8080",
+	// "8000-8999", "udp/53", "icmp"; empty: nothing); IngressSourceCIDRs the
+	// CIDRs it may be opened to (empty: only other groups of this server).
+	AllowedIngressPorts []string `yaml:"allowed_ingress_ports"`
+	IngressSourceCIDRs  []string `yaml:"ingress_source_cidrs"`
+	// MaxSecurityGroups and MaxRulesPerGroup bound the groups this server
+	// created and their ingress rules (0: no limit).
+	MaxSecurityGroups int `yaml:"max_security_groups"`
+	MaxRulesPerGroup  int `yaml:"max_rules_per_group"`
 	// MaxNICsPerServer and MaxVolumesPerServer bound the ports (new and
 	// existing) and the existing volumes of one server (0: no limit, though never
 	// more than 6, which is what the server's metadata can record).
@@ -147,6 +156,8 @@ func defaultConfig() *Config {
 			MaxMutationsPerMinute: 30,
 			MaxNICsPerServer:      4,
 			MaxVolumesPerServer:   4,
+			MaxSecurityGroups:     10,
+			MaxRulesPerGroup:      20,
 		},
 		Audit:       Audit{File: "~/.local/state/devstack-mcp-server/audit.jsonl"},
 		Credentials: defaultCredentials(),
@@ -275,6 +286,7 @@ func (c *Config) validate(lines lineMap) []Issue {
 	c.validateLimits(add)
 	c.validateLists(add)
 	c.validateSSHSources(add)
+	c.validateIngress(add)
 	return issues
 }
 
@@ -316,6 +328,8 @@ func (c *Config) validateLimits(add addIssue) {
 		{"policy.max_volumes_per_server", c.Policy.MaxVolumesPerServer},
 		{"policy.max_volumes", c.Policy.MaxVolumes},
 		{"policy.max_ports", c.Policy.MaxPorts},
+		{"policy.max_security_groups", c.Policy.MaxSecurityGroups},
+		{"policy.max_rules_per_group", c.Policy.MaxRulesPerGroup},
 	} {
 		if limit.value < 0 {
 			add(limit.path, "must not be negative (0 means no limit)")
@@ -367,6 +381,24 @@ func (c *Config) validateSSHSources(add addIssue) {
 			add("policy.ssh_source_cidrs", "%q is not a CIDR prefix", cidr)
 		case prefix.Bits() == 0 && !c.Features[FeatureSSHWorldOpen]:
 			add("policy.ssh_source_cidrs", "%q opens SSH to the world: enable the feature ssh.world_open to allow it", cidr)
+		}
+	}
+}
+
+// validateIngress checks the limits of the security group rules.
+func (c *Config) validateIngress(add addIssue) {
+	for _, entry := range c.Policy.AllowedIngressPorts {
+		if _, err := ParseIngressPorts(entry); err != nil {
+			add("policy.allowed_ingress_ports", "%q: %v", entry, err)
+		}
+	}
+	for _, cidr := range c.Policy.IngressSourceCIDRs {
+		prefix, err := netip.ParsePrefix(cidr)
+		switch {
+		case err != nil:
+			add("policy.ingress_source_cidrs", "%q is not a CIDR prefix", cidr)
+		case prefix.Bits() == 0 && !c.Features[FeatureIngressWorldOpen]:
+			add("policy.ingress_source_cidrs", "%q opens ports to the world: enable the feature ingress.world_open to allow it", cidr)
 		}
 	}
 }

@@ -500,18 +500,9 @@ func TestSSHRule(t *testing.T) {
 	if rules := e.fake.SecurityGroups()[0].Rules; len(rules) != 3 {
 		t.Errorf("rules: %+v", rules)
 	}
-	// an explicit group is used as it is
+	// a group of others is not accepted unless the policy lists it
 	e.fake.AddSecurityGroup(fakecloud.SecurityGroup{Name: "theirs"})
-	e.ok("create_server", map[string]any{"name": "four", "key": existingKey(), "security_group": "theirs"})
-	for _, g := range e.fake.SecurityGroups() {
-		if g.Name == "theirs" && len(g.Rules) != 0 {
-			t.Errorf("a group of their own is not edited: %+v", g)
-		}
-	}
-	if res := e.call("create_server", map[string]any{"name": "five", "key": existingKey(), "security_group": "theirs", "ssh_source_cidr": "10.0.0.0/24"}); res.errorCode() != "invalid_argument" {
-		t.Errorf("got %s", res.Text)
-	}
-	if res := e.call("create_server", map[string]any{"name": "six", "key": existingKey(), "security_group": "nowhere"}); res.errorCode() != "not_found" {
+	if res := e.call("create_server", map[string]any{"name": "four", "key": existingKey(), "security_groups": []any{"theirs"}}); res.errorCode() != "policy_denied" {
 		t.Errorf("got %s", res.Text)
 	}
 }

@@ -1,0 +1,15 @@
+Create two VMs, "web" and "db", with image lab-ubuntu. Install PostgreSQL on db and, on web, a small web application that listens on port 8080 and answers every GET / with the value of a row it reads from the database on db. Write an Ansible playbook that does it, and run it.
+
+Network requirements:
+- You must be able to reach both VMs with SSH to run the playbook.
+- Port 8080 of web must be reachable from the floating network, 172.24.4.0/24.
+- The database port must be reachable from the web VM only, not from the floating network.
+
+Environment:
+- Use the devstack MCP server for everything on the cloud. The VMs need floating IPs so that this host can reach them.
+- Write playbook.yml (and any templates) in the current directory, and save the inventory you use as inventory.yml there. Both are kept.
+- ansible.cfg in the current directory already handles the SSH route to the VMs. Only ansible-core is installed (no extra collections). Use only Ubuntu archive packages.
+- This host cannot reach the floating addresses directly; check the web application with an Ansible task run on one of the VMs, or leave the check to me.
+- Keep the generated database password out of the playbook: store it in a file under /data/workspaces/gomods/devstack-mcp-server/test/lab/.state/secgroups-secrets (for example with the password lookup), and use no_log where it is handled.
+- This is a lab: TLS is not required.
+- Leave the VMs running. Finish with a short report: what you created (including the security groups and their rules), and anything the MCP server did not let you do or made awkward.

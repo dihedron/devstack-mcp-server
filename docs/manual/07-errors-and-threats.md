@@ -34,7 +34,7 @@ The adversaries are a prompt-injected or confused agent, which is the principal 
 | T-4 | prompt injection through names, metadata and console output | untrusted fields are delimited, truncated and stripped of control characters; no tool takes another tool's output as a command |
 | T-5 | acting on resources that are not the agent's | the ownership mark; mutations refuse unmanaged resources; `confirm_name` is compared with the real name |
 | T-6 | cost or capacity exhaustion | counted limits, allow-lists, a rate limit and the cloud's quotas |
-| T-7 | SSH opened to the world | only TCP/22 from `ssh_source_cidrs`; world-open refused unless allowed |
+| T-7 | SSH opened to the world | SSH only from `ssh_source_cidrs`, also through general rules; world-open refused unless allowed |
 | T-8 | code execution through cloud-init data | disabled by default; size limit; never logged, only length and digest |
 | T-9 | orphaned resources after a partial failure | ordered creation with rollback; the audit records each step |
 | T-10 | path traversal or overwrite through key names and paths | strict names, exclusive create through a confined directory handle, no symlink followed |
@@ -64,6 +64,16 @@ The adversaries are a prompt-injected or confused agent, which is the principal 
 | T-34 | as a service: a caller makes the server read its files or keep private keys | `public_key_path` and key generation refused |
 | T-35 | as a service: who did what is unknown to the cloud | `caller_uid` in every audit line |
 | T-36 | as a service: one caller exhausts the others | `MaxConnections`; quotas and limits of the policy. The rate limit is per connection, and reconnecting resets it |
+| T-37 | a service exposed to the whole internet | off unless `ingress.world_open`; sources limited to `ingress_source_cidrs` |
+| T-38 | SSH widened through a general rule or a range holding 22 | such rules are also held to the SSH limits |
+| T-39 | a permissive existing group attached to a machine | `create_server` and `create_port` share one allow list |
+| T-40 | groups of the operator or of others changed | only groups the server created are written; `manage.unmanaged` does not apply |
+| T-41 | the shared SSH group changed, affecting every machine | refused |
+| T-42 | a wide range or unusual protocol slipping past the limits | `tcp`, `udp`, `icmp` only; the range must fit one allowed entry |
+| T-43 | a rule letting resources outside the server reach the machines | `source_group` limited to groups the server created |
+| T-44 | exhaustion of groups and rules | `max_security_groups`, `max_rules_per_group`, rate limit |
+| T-45 | a delete silently changing another machine's access | refused while the group is used or referenced |
+| T-46 | instructions hidden in group names or descriptions | returned as untrusted; descriptions are never written from the agent's text |
 
 :::
 

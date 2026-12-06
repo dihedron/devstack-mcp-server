@@ -57,11 +57,16 @@ policy:
   allowed_images: [ubuntu-24.04]
   allowed_networks: [private]
   ssh_source_cidrs: ["10.0.0.0/8"]
+  # what security group rules may open, and from where (see Security groups)
+  allowed_ingress_ports: ["8080", "5432"]
+  ingress_source_cidrs: ["10.0.0.0/8"]
 features:
   server.create: true
   server.delete: true
   server.floating_ip: true
   keypair.create: true
+  security_group.create: true
+  security_group.delete: true
 ```
 
 Everything that is not written takes the default of the configuration reference. The key directory, where generated private keys are kept, must be mode `0700`: create it before the first start.

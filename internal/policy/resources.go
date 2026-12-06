@@ -68,15 +68,6 @@ func (p *Policy) VolumeType(name string) error {
 	return denied("allowed_volume_types", "the volume type %q is not allowed", truncate(name))
 }
 
-// PortSecurityGroup checks a security group of a new port: the listed ones, or
-// with no list the configured one, given as def.
-func (p *Policy) PortSecurityGroup(name, def string) error {
-	if slices.Contains(p.cfg.AllowedSecurityGroups, name) || (len(p.cfg.AllowedSecurityGroups) == 0 && name == def && def != "") {
-		return nil
-	}
-	return denied("allowed_security_groups", "the security group %q is not one a new port may have", truncate(name))
-}
-
 // FixedIP checks an address the agent chooses for a new port.
 func (p *Policy) FixedIP(text string) (netip.Addr, error) {
 	if err := p.Require(config.FeaturePortFixedIP); err != nil {

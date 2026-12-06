@@ -134,28 +134,6 @@ func (c *Client) RemoveSSHAccess(ctx context.Context, access *SSHAccess) error {
 	return first
 }
 
-// SecurityGroupExists reports whether a security group of this name exists.
-func (c *Client) SecurityGroupExists(ctx context.Context, name string) (bool, error) {
-	sc, err := c.network(ctx)
-	if err != nil {
-		return false, err
-	}
-	pages, err := groups.List(sc, groups.ListOpts{Name: name}).AllPages(ctx)
-	if err != nil {
-		return false, c.classify(ctx, "listing the security groups", err)
-	}
-	found, err := groups.ExtractGroups(pages)
-	if err != nil {
-		return false, c.classify(ctx, "reading the security groups", err)
-	}
-	for _, g := range found {
-		if g.Name == name {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 // CreateServer asks Nova for a server and returns its id at once: the server
 // is still building.
 func (c *Client) CreateServer(ctx context.Context, o CreateServerOptions) (string, error) {

@@ -18,7 +18,8 @@ Names are `snake_case` verbs. Every tool carries the MCP annotations `readOnlyHi
 | `get_server` | `server` (name or id) | the above plus fault message, security groups, floating IP and, for managed machines, `ports` and `volumes` with their mount points |
 | `get_console_log` | `server`, `lines?` (default 50, at most 500) | the last lines, marked untrusted |
 | `get_quota` | | the cloud's limits with usage, the policy limits with usage, `attached_existing` |
-| `get_ansible_inventory` | `format?` (`yaml` or `ini`) | the managed machines, with `ansible_host`, `ansible_user`, the private key path when the key is the server's own, and `mcp_mounts` |
+| `list_security_groups` | | the groups a server or port may have (those the server created, the SSH group, the allowed ones) with their ingress rules; offered with any security group feature, `server.create` or `port.create` |
+| `get_ansible_inventory` | `format?` (`yaml` or `ini`) | the managed machines, with `ansible_host`, `mcp_fixed_ip`, `ansible_user`, the private key path when the key is the server's own, and `mcp_mounts` |
 
 ## Key pair tools
 
@@ -68,6 +69,30 @@ Measured in the lab (Ubuntu 24.04, ext4): after `detach_volume` on a mounted vol
 
 On a **provider network** a port is reached directly, with no router or floating IP. The cloud decides who may choose an address there: by default only the network's owner and administrators, unless a Neutron policy override grants `create_port:fixed_ips` and `create_port:fixed_ips:ip_address` to the role of the credential (in the release of the lab, 2026.2, the first is already granted on a shared network, so overriding the second is enough). A refusal is `cloud_forbidden`.
 
+## Security groups
+
+::: landscape
+
+| Tool | Arguments | Behaviour |
+| :------------------------------- | :---------------------------- | :---------------------------------------------- |
+| `create_security_group` | `name`, `rules?` | needs `security_group.create`; the group and all its rules, or nothing; the same name and rules answer `already_existed` |
+| `add_security_group_rule` | `group`, `rule` | needs `security_group.rules`; applies at once to every server of the group |
+| `remove_security_group_rule` | `group`, `rule_id` | needs `security_group.rules` |
+| `delete_security_group` | `group`, `confirm_name` | needs `security_group.delete`; refused while a port uses the group or another group's rule names it |
+
+:::
+
+A rule is `{"port": "8080", "protocol": "tcp", "source_cidr": "10.0.0.0/8"}` or `{"port": "5432", "source_group": "mcp-web"}`: exactly one of `source_cidr` and `source_group`; `port` is a number or a range and is absent for `icmp`; `protocol` is `tcp` (default), `udp` or `icmp`. Only ingress rules are written; egress is left as the cloud sets it.
+
+- The whole range must lie inside one entry of `allowed_ingress_ports`.
+- `source_cidr` must lie inside `ingress_source_cidrs`; `0.0.0.0/0` and `::/0` also need `ingress.world_open`.
+- A TCP range holding 22 opened to a CIDR is also held to `ssh_source_cidrs` and `ssh.world_open`.
+- `source_group` is a group the server created, or the group itself. Such a rule admits the **fixed** addresses of that group's ports: machines must talk to each other over fixed addresses (`mcp_fixed_ip` in the inventory), not floating ones. It admits **IPv4** addresses only.
+- Only groups the server created can be changed or deleted, `manage.unmanaged` or not. The SSH group cannot.
+- Deleting a machine never deletes a group.
+
+For an integration test of a web application and its database: create `web` with port 8080 from your network, create `db` with port 5432 from `source_group` `web`, then create each machine with its group in `security_groups`.
+
 ## create_server
 
 ::: landscape
@@ -77,8 +102,8 @@ On a **provider network** a port is reached directly, with no router or floating
 | `name` | yes | `^[a-z][a-z0-9-]{1,50}$`; the policy prefix is prepended unless present; at most 63 characters; unique among managed machines |
 | `image`, `flavor`, `network` | no | defaults from the configuration, each checked against its allow-list; with `ports`, `network` is not defaulted |
 | `key` | yes | one of `{"existing": name}`, `{"import": {"name", "public_key"}}`, `{"generate": {"name", "type?"}}` |
-| `security_group` | no | an existing group, used as it is and never edited; cannot be combined with `ssh_source_cidr`; without it the configured group is ensured with TCP/22 from the allowed sources |
-| `ssh_source_cidr` | no | must lie within `ssh_source_cidrs`, or be world-open if the operator allows it |
+| `security_groups` | no | up to five groups for the new port, **besides** the SSH group it always gets: groups the server created or `allowed_security_groups`; not with existing `ports` only |
+| `ssh_source_cidr` | no | must lie within `ssh_source_cidrs`, or be world-open if the operator allows it; narrows the SSH rule |
 | `floating_ip` | no | needs `server.floating_ip`, a floating network and `wait` |
 | `volume_gb` | no | boot volume size, within `max_volume_gb` |
 | `ports` | no | existing ports to attach, by id or name; needs `server.existing_ports` |
@@ -95,7 +120,7 @@ The result holds the identifier, name and status, the address and fixed IP, `ssh
 
 The server creates the machine's new port and new volumes itself (`<machine>-nic0`, `<machine>-vol0`, …) and marks them with `mcp-owner=<machine>`: they go with the machine unless the delete keeps them.
 
-An existing **port** must be in the project, free (no device, not bound), on an allowed network and, when `allowed_ports` is set, listed there. It is attached as it is: the server never edits it, so `security_group` and `ssh_source_cidr` do not apply and the result says so. A floating IP goes on its first fixed IP. An existing **volume** must be `available`, not multiattach and not bootable, and listed in `allowed_volumes` when that is set. Ports of one machine are bounded by `max_nics_per_server`, data volumes by `max_volumes_per_server`, and both by six.
+An existing **port** must be in the project, free (no device, not bound), on an allowed network and, when `allowed_ports` is set, listed there. It is attached as it is: the server never edits it, so `security_groups` and `ssh_source_cidr` do not apply and the result says so. A floating IP goes on its first fixed IP. An existing **volume** must be `available`, not multiattach and not bootable, and listed in `allowed_volumes` when that is set. Ports of one machine are bounded by `max_nics_per_server`, data volumes by `max_volumes_per_server`, and both by six.
 
 A **mount point** needs `server.mounts`, a directory under `allowed_mount_prefixes`, and cannot be combined with `user_data`: the server writes the cloud-init data itself. At first boot the guest finds each disk by its volume id, makes a filesystem **only on a device that carries no signature at all**, adds it to `/etc/fstab` by UUID with `nofail` and mounts it. The image needs cloud-init and virtio disks. `ACTIVE` does not mean mounted: `get_console_log` shows lines beginning `mcp-mount:`.
 
